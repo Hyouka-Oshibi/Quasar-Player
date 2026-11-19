@@ -11,15 +11,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import com.hyouka.quasarplayer.playback.PlayerController
+import com.hyouka.quasarplayer.ui.settings.SettingsRepository
 import androidx.lifecycle.repeatOnLifecycle
 import com.hyouka.quasarplayer.ui.common.TrackArt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 @Composable
-fun PlayingScreen(playerController: PlayerController) {
+fun PlayingScreen(
+    playerController: PlayerController,
+    settingsRepository: SettingsRepository
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     val state by playerController.state.collectAsState()
     val track = state.currentTrack
+    val audioBalancingEnabled by settingsRepository.audioBalancingEnabledFlow.collectAsState(initial = true)
 
     Column(
         modifier = Modifier
@@ -28,20 +36,50 @@ fun PlayingScreen(playerController: PlayerController) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Header (Displays playlist name on top if active)
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = "Now Playing",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (!state.activePlaylistName.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
+        // Header (Displays playlist name on top if active, and Audio Balancing toggle)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Spacer(modifier = Modifier.size(40.dp))
+
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 Text(
-                    text = "(${state.activePlaylistName})",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.basicMarquee()
+                    text = "Now Playing",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (!state.activePlaylistName.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "(${state.activePlaylistName})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.basicMarquee()
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = {
+                    val next = !audioBalancingEnabled
+                    scope.launch { settingsRepository.setAudioBalancingEnabled(next) }
+                    android.widget.Toast.makeText(
+                        context,
+                        if (next) "Audio Balancing: On" else "Audio Balancing: Off",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Tune,
+                    contentDescription = "Audio Balancing",
+                    tint = if (audioBalancingEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

@@ -75,7 +75,7 @@ fun TrackArt(
                     )
                 }
             )
-        } else if (track.hasEmbeddedArt && !track.uri.isNullOrEmpty()) {
+        } else if (!track.uri.isNullOrEmpty()) {
             val context = LocalContext.current
             val bitmapState = produceState<ImageBitmap?>(initialValue = embeddedArtCache.get(track.id), key1 = track.id) {
                 if (value == null) {

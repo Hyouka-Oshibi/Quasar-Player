@@ -1,6 +1,10 @@
 package com.hyouka.quasarplayer.ui.library
 
+import android.app.Activity
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.IntentSenderRequest
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -29,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.ui.draw.shadow
 import org.burnoutcrew.reorderable.*
+import com.hyouka.quasarplayer.data.DeleteResult
 import com.hyouka.quasarplayer.data.LibraryRepository
 import com.hyouka.quasarplayer.data.Playlist
 import com.hyouka.quasarplayer.data.Track
@@ -94,11 +99,13 @@ fun LibraryScreen(
 
     // Dialog & Sheet States
     var trackForActionSheet by remember { mutableStateOf<Track?>(null) }
+    var trackToDelete by remember { mutableStateOf<Track?>(null) }
     var playlistForDetailSheet by remember { mutableStateOf<Playlist?>(null) }
     var playlistToDelete by remember { mutableStateOf<Playlist?>(null) }
     var showRenameDialog by remember { mutableStateOf<Track?>(null) }
     var showAddToPlaylistDialog by remember { mutableStateOf<Track?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var pendingConsentTracks by remember { mutableStateOf<List<Track>?>(null) }
 
     val refreshLibrary: () -> Unit = {
         scope.launch(Dispatchers.IO) {
@@ -109,6 +116,57 @@ fun LibraryScreen(
             withContext(Dispatchers.Main) {
                 tracks = loadedTracks
                 playlists = loadedPlaylists
+            }
+        }
+    }
+
+    val deleteIntentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val tracksToFinalize = pendingConsentTracks
+        pendingConsentTracks = null
+        if (result.resultCode == Activity.RESULT_OK && !tracksToFinalize.isNullOrEmpty()) {
+            scope.launch(Dispatchers.IO) {
+                libraryRepository.finalizeTracksDeletion(tracksToFinalize)
+                val deletedIds = tracksToFinalize.map { it.id }.toSet()
+                if (playerController.state.value.currentTrack?.id in deletedIds) {
+                    playerController.skipToNext()
+                }
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Deleted ${tracksToFinalize.size} track(s)", Toast.LENGTH_SHORT).show()
+                    refreshLibrary()
+                }
+            }
+        } else {
+            Toast.makeText(context, "Deletion cancelled", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val performDeleteTracks: (List<Track>) -> Unit = { targetTracks ->
+        if (targetTracks.isNotEmpty()) {
+            scope.launch(Dispatchers.IO) {
+                val result = libraryRepository.deleteTracks(targetTracks)
+                withContext(Dispatchers.Main) {
+                    when (result) {
+                        is DeleteResult.Success -> {
+                            val deletedIds = targetTracks.map { it.id }.toSet()
+                            if (playerController.state.value.currentTrack?.id in deletedIds) {
+                                playerController.skipToNext()
+                            }
+                            Toast.makeText(context, "Deleted ${result.deletedCount} track(s)", Toast.LENGTH_SHORT).show()
+                            refreshLibrary()
+                        }
+                        is DeleteResult.RequiresConsent -> {
+                            pendingConsentTracks = result.pendingTracks
+                            val request = IntentSenderRequest.Builder(result.intentSender).build()
+                            deleteIntentLauncher.launch(request)
+                        }
+                        is DeleteResult.Failed -> {
+                            Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                            refreshLibrary()
+                        }
+                    }
+                }
             }
         }
     }
@@ -668,16 +726,39 @@ fun LibraryScreen(
                     colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                     modifier = Modifier.combinedClickable(
                         onClick = {
-                            scope.launch(Dispatchers.IO) {
-                                libraryRepository.deleteTrack(targetTrack)
-                                refreshLibrary()
-                            }
+                            trackToDelete = targetTrack
                             trackForActionSheet = null
                         }
                     )
                 )
             }
         }
+    }
+
+    // Single Track Deletion Confirmation Dialog
+    trackToDelete?.let { targetTrack ->
+        AlertDialog(
+            onDismissRequest = { trackToDelete = null },
+            title = { Text("Delete Track?") },
+            text = { Text("Are you sure you want to permanently delete '${targetTrack.title}' from storage?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val track = targetTrack
+                        trackToDelete = null
+                        performDeleteTracks(listOf(track))
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { trackToDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     // Playlist Deletion Confirmation Dialog
@@ -719,15 +800,10 @@ fun LibraryScreen(
                 Button(
                     onClick = {
                         val tracksToDelete = tracks.filter { selectedTrackIds.contains(it.id) }
-                        scope.launch(Dispatchers.IO) {
-                            tracksToDelete.forEach { libraryRepository.deleteTrack(it) }
-                            withContext(Dispatchers.Main) {
-                                isSelectionMode = false
-                                selectedTrackIds = emptySet()
-                                refreshLibrary()
-                            }
-                        }
                         showBatchDeleteConfirmation = false
+                        isSelectionMode = false
+                        selectedTrackIds = emptySet()
+                        performDeleteTracks(tracksToDelete)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {

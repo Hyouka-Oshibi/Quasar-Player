@@ -34,7 +34,10 @@ data class PlayerState(
     val activePlaylistName: String? = null
 )
 
-class PlayerController(private val context: Context) {
+class PlayerController(
+    private val context: Context,
+    private val libraryRepository: com.hyouka.quasarplayer.data.LibraryRepository
+) {
     
     private val settingsRepository = SettingsRepository(context)
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -42,6 +45,7 @@ class PlayerController(private val context: Context) {
     val state: StateFlow<PlayerState> = _state.asStateFlow()
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
+    private var pendingAction: ((MediaController) -> Unit)? = null
     private var activeQueueTracks: List<Track> = emptyList()
     private var activePlaylistName: String? = null
 
@@ -87,9 +91,15 @@ class PlayerController(private val context: Context) {
         controllerFuture?.addListener({
             try {
                 val controller = controllerFuture?.get()
-                mediaController = controller
-                controller?.addListener(playerListener)
-                updateStateFromController()
+                if (controller != null) {
+                    mediaController = controller
+                    controller.addListener(playerListener)
+                    updateStateFromController()
+                    pendingAction?.let { action ->
+                        pendingAction = null
+                        action(controller)
+                    }
+                }
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -101,7 +111,18 @@ class PlayerController(private val context: Context) {
         val currentMediaItem = controller.currentMediaItem
         val currentMediaId = currentMediaItem?.mediaId
 
+        if (activeQueueTracks.isEmpty() && currentMediaId != null) {
+            val cached = libraryRepository.loadCachedIndex()
+            if (cached.isNotEmpty()) {
+                activeQueueTracks = cached
+            }
+        }
+
         val currentTrack = activeQueueTracks.find { it.id == currentMediaId }
+            ?: currentMediaId?.let { id ->
+                val cached = libraryRepository.loadCachedIndex()
+                cached.find { it.id == id }
+            }
             ?: currentMediaItem?.let { item ->
                 Track(
                     id = item.mediaId,
@@ -128,9 +149,43 @@ class PlayerController(private val context: Context) {
 
     fun getCurrentPosition(): Long = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
 
-    fun playTrackList(tracks: List<Track>, startIndex: Int = 0, playlistName: String? = null) {
+    fun stop() {
         val controller = mediaController ?: return
+        if (controller.isPlaying) {
+            controller.stop()
+        }
+        controller.clearMediaItems()
+        activeQueueTracks = emptyList()
+        activePlaylistName = null
+        updateStateFromController()
+    }
+
+    fun playTrackList(tracks: List<Track>, startIndex: Int = 0, playlistName: String? = null) {
         if (tracks.isEmpty()) return
+        val controller = mediaController
+        if (controller == null) {
+            pendingAction = { c ->
+                playTrackListInternal(c, tracks, startIndex, playlistName)
+            }
+            return
+        }
+        playTrackListInternal(controller, tracks, startIndex, playlistName)
+    }
+
+    private fun playTrackListInternal(
+        controller: MediaController,
+        tracks: List<Track>,
+        startIndex: Int = 0,
+        playlistName: String? = null
+    ) {
+        if (tracks.isEmpty()) return
+
+        // Immediately stop any currently playing audio and clear previous queue
+        if (controller.isPlaying) {
+            controller.stop()
+        }
+        controller.clearMediaItems()
+
         activeQueueTracks = tracks
         activePlaylistName = playlistName
 
@@ -183,6 +238,13 @@ class PlayerController(private val context: Context) {
         if (controller.isPlaying) {
             controller.pause()
         } else {
+            if (controller.mediaItemCount == 0) {
+                val cached = libraryRepository.loadCachedIndex()
+                if (cached.isNotEmpty()) {
+                    playTrackList(cached, 0)
+                    return
+                }
+            }
             controller.play()
         }
     }

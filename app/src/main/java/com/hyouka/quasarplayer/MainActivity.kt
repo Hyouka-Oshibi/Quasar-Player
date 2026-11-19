@@ -77,14 +77,34 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: android.content.Intent?) {
         if (intent == null) return
         val action = intent.action
-        val data = intent.data
-        if (action == android.content.Intent.ACTION_VIEW && data != null) {
-            lifecycleScope.launch(Dispatchers.IO) {
-                val track = resolveTrackFromUri(data)
-                if (track != null) {
-                    withContext(Dispatchers.Main) {
-                        playerController.playTrackList(listOf(track), 0)
-                        pendingRoute.value = Destination.Playing.route
+        if (action == android.content.Intent.ACTION_VIEW) {
+            val uris = mutableListOf<android.net.Uri>()
+            intent.data?.let { uris.add(it) }
+            intent.clipData?.let { clipData ->
+                for (i in 0 until clipData.itemCount) {
+                    val itemUri = clipData.getItemAt(i).uri
+                    if (itemUri != null && !uris.contains(itemUri)) {
+                        uris.add(itemUri)
+                    }
+                }
+            }
+
+            if (uris.isNotEmpty()) {
+                for (uri in uris) {
+                    try {
+                        if (uri.scheme == "content" && (intent.flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0) {
+                            contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                    } catch (_: Exception) {}
+                }
+
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val tracks = uris.mapNotNull { resolveTrackFromUri(it) }
+                    if (tracks.isNotEmpty()) {
+                        withContext(Dispatchers.Main) {
+                            playerController.playTrackList(tracks, 0)
+                            pendingRoute.value = Destination.Playing.route
+                        }
                     }
                 }
             }
@@ -93,31 +113,69 @@ class MainActivity : ComponentActivity() {
 
     private fun resolveTrackFromUri(uri: android.net.Uri): com.hyouka.quasarplayer.data.Track? {
         return try {
-            var title = "External Track"
-            val artist = "External Audio"
+            var displayName: String? = null
 
             if (uri.scheme == "content") {
-                val cursor = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                cursor?.use {
-                    if (it.moveToFirst()) {
-                        val nameIndex = it.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                        if (nameIndex != -1) {
-                            title = it.getString(nameIndex) ?: title
+                try {
+                    val cursor = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    cursor?.use {
+                        if (it.moveToFirst()) {
+                            val nameIndex = it.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            if (nameIndex != -1) {
+                                displayName = it.getString(nameIndex)
+                            }
                         }
                     }
+                } catch (e: Exception) {
+                    e.printStackTrace()
                 }
             } else if (uri.scheme == "file" || uri.path?.startsWith("/") == true) {
                 val path = uri.path ?: uri.toString()
-                title = java.io.File(path).name
+                displayName = java.io.File(path).name
             }
 
-            val cleanTitle = title.substringBeforeLast('.')
+            val fallbackTitle = (displayName ?: uri.lastPathSegment ?: "External Audio").substringBeforeLast('.')
+            var title = fallbackTitle.ifBlank { "External Audio" }
+            var artist: String? = "External Audio"
+            var durationMs = 0L
+            var artworkPath: String? = null
+            var hasEmbeddedArt = false
+
+            val trackId = libraryRepository.generateStableId(uri.toString())
+
+            try {
+                val retriever = android.media.MediaMetadataRetriever()
+                retriever.setDataSource(this, uri)
+                val metaTitle = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE)
+                val metaArtist = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                val metaDuration = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+
+                if (!metaTitle.isNullOrBlank()) title = metaTitle
+                if (!metaArtist.isNullOrBlank()) artist = metaArtist
+                if (metaDuration != null && metaDuration > 0L) durationMs = metaDuration
+
+                val picture = retriever.embeddedPicture
+                if (picture != null && picture.isNotEmpty()) {
+                    val artDir = java.io.File(filesDir, "artworks").apply { mkdirs() }
+                    val artFile = java.io.File(artDir, "$trackId.jpg")
+                    artFile.writeBytes(picture)
+                    artworkPath = artFile.absolutePath
+                    hasEmbeddedArt = true
+                }
+                retriever.release()
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+
             com.hyouka.quasarplayer.data.Track(
-                id = libraryRepository.generateStableId(uri.toString()),
+                id = trackId,
                 uri = uri.toString(),
-                title = cleanTitle.ifBlank { "External Audio" },
+                title = title,
                 artist = artist,
-                durationMs = 0L
+                durationMs = durationMs,
+                hasEmbeddedArt = hasEmbeddedArt,
+                artworkPath = artworkPath,
+                lastModified = System.currentTimeMillis()
             )
         } catch (e: Exception) {
             e.printStackTrace()
@@ -133,7 +191,7 @@ class MainActivity : ComponentActivity() {
 
         settingsRepository = SettingsRepository(applicationContext)
         libraryRepository = LibraryRepository(applicationContext, settingsRepository)
-        playerController = PlayerController(applicationContext)
+        playerController = PlayerController(applicationContext, libraryRepository)
         sourceExtractor = SourceExtractor(applicationContext)
         downloader = Downloader(applicationContext, libraryRepository, sourceExtractor, settingsRepository)
 
@@ -330,7 +388,10 @@ private fun AppScaffold(
                 )
             }
             composable(Destination.Playing.route) {
-                PlayingScreen(playerController = playerController)
+                PlayingScreen(
+                    playerController = playerController,
+                    settingsRepository = settingsRepository
+                )
             }
             composable(Destination.Settings.route) {
                 SettingsScreen(

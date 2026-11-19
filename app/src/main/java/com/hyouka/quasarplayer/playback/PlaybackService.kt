@@ -1,5 +1,6 @@
 package com.hyouka.quasarplayer.playback
 
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
@@ -9,6 +10,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.hyouka.quasarplayer.ui.settings.AudioBalancingMode
 import com.hyouka.quasarplayer.ui.settings.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +25,11 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var sleepModeEnabled = false
     private var sleepModeEndTimestamp = 0L
+
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var currentAudioSessionId: Int = 0
+    private var audioBalancingEnabled = true
+    private var audioBalancingMode = AudioBalancingMode.BALANCED
 
     override fun onCreate() {
         super.onCreate()
@@ -65,6 +72,13 @@ class PlaybackService : MediaSessionService() {
         val settingsRepo = SettingsRepository(this@PlaybackService)
 
         player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                if (audioSessionId > 0) {
+                    currentAudioSessionId = audioSessionId
+                    applyAudioBalancing()
+                }
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (sleepModeEnabled) {
                     val now = System.currentTimeMillis()
@@ -87,6 +101,22 @@ class PlaybackService : MediaSessionService() {
             launch {
                 settingsRepo.sleepModeEndTimestampFlow.collect { timestamp ->
                     sleepModeEndTimestamp = timestamp
+                }
+            }
+            launch {
+                settingsRepo.audioBalancingEnabledFlow.collect { enabled ->
+                    audioBalancingEnabled = enabled
+                    withContext(Dispatchers.Main) {
+                        applyAudioBalancing()
+                    }
+                }
+            }
+            launch {
+                settingsRepo.audioBalancingModeFlow.collect { mode ->
+                    audioBalancingMode = mode
+                    withContext(Dispatchers.Main) {
+                        applyAudioBalancing()
+                    }
                 }
             }
             val loop = settingsRepo.loopDefaultFlow.first()
@@ -143,9 +173,13 @@ class PlaybackService : MediaSessionService() {
                         .setTitle(track.title)
                         .setArtist(track.artist ?: "Unknown Artist")
                         .build()
+                    val reqMetadata = androidx.media3.common.MediaItem.RequestMetadata.Builder()
+                        .setMediaUri(uri)
+                        .build()
                     MediaItem.Builder()
                         .setMediaId(track.id)
                         .setUri(uri)
+                        .setRequestMetadata(reqMetadata)
                         .setMediaMetadata(metadata)
                         .build()
                 }
@@ -166,11 +200,68 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private fun applyAudioBalancing() {
+        val player = (mediaSession?.player as? ExoPlayer) ?: return
+        val sessionId = player.audioSessionId
+
+        if (!audioBalancingEnabled) {
+            try {
+                loudnessEnhancer?.enabled = false
+                loudnessEnhancer?.release()
+                loudnessEnhancer = null
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+            updateAudioOffload(true)
+            return
+        }
+
+        updateAudioOffload(false)
+
+        if (sessionId <= 0) return
+
+        try {
+            if (loudnessEnhancer == null || currentAudioSessionId != sessionId) {
+                loudnessEnhancer?.release()
+                loudnessEnhancer = LoudnessEnhancer(sessionId)
+                currentAudioSessionId = sessionId
+            }
+            loudnessEnhancer?.setTargetGain(audioBalancingMode.gainMb)
+            loudnessEnhancer?.enabled = true
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    private fun updateAudioOffload(enableOffload: Boolean) {
+        val player = (mediaSession?.player as? ExoPlayer) ?: return
+        val offloadMode = if (enableOffload) {
+            androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+        } else {
+            androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+        }
+        val audioOffloadPreferences = androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(offloadMode)
+            .setIsGaplessSupportRequired(true)
+            .build()
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setAudioOffloadPreferences(audioOffloadPreferences)
+            .build()
+    }
+
     override fun onGetSession(
         controllerInfo: MediaSession.ControllerInfo
     ): MediaSession? = mediaSession
 
     override fun onDestroy() {
+        try {
+            loudnessEnhancer?.enabled = false
+            loudnessEnhancer?.release()
+            loudnessEnhancer = null
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
         mediaSession?.run {
             player.release()
             release()

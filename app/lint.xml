@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- Ignore informational dependency version upgrade suggestions -->
+    <issue id="GradleDependency" severity="ignore" />
+    <issue id="NewerVersionAvailable" severity="ignore" />
+    <issue id="OldTargetApi" severity="ignore" />
+    <!-- AAPT requires mipmap-anydpi-v26 for adaptive icons when no raster density mipmaps are provided -->
+    <issue id="ObsoleteSdkInt" severity="ignore" />
+</lint>

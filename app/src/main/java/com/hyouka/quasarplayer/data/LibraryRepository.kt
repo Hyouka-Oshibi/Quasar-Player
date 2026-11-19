@@ -1,8 +1,12 @@
 package com.hyouka.quasarplayer.data
 
+import android.app.RecoverableSecurityException
 import android.content.ContentUris
 import android.content.Context
+import android.content.IntentSender
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.hyouka.quasarplayer.source.SearchResult
@@ -24,6 +28,16 @@ import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.launch
 import androidx.core.net.toUri
 import androidx.core.content.edit
+
+sealed class DeleteResult {
+    data class Success(val deletedCount: Int) : DeleteResult()
+    data class RequiresConsent(
+        val intentSender: IntentSender,
+        val pendingTracks: List<Track>,
+        val directlyDeletedTracks: List<Track>
+    ) : DeleteResult()
+    data class Failed(val message: String) : DeleteResult()
+}
 
 class LibraryRepository(private val context: Context, private val settingsRepository: com.hyouka.quasarplayer.ui.settings.SettingsRepository) {
     var savedSearchQuery: String = ""
@@ -138,16 +152,32 @@ class LibraryRepository(private val context: Context, private val settingsReposi
         }
 
         if (!isSaf) {
-            val projection = arrayOf(
-                MediaStore.Audio.Media._ID,
-                MediaStore.Audio.Media.TITLE,
-                MediaStore.Audio.Media.ARTIST,
-                MediaStore.Audio.Media.DURATION,
-                MediaStore.Audio.Media.DATE_MODIFIED,
-                MediaStore.Audio.Media.DATA,
-                MediaStore.Audio.Media.RELATIVE_PATH
-            )
-            val selection = "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?"
+            val hasRelativePath = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            val projection = if (hasRelativePath) {
+                arrayOf(
+                    MediaStore.Audio.Media._ID,
+                    MediaStore.Audio.Media.TITLE,
+                    MediaStore.Audio.Media.ARTIST,
+                    MediaStore.Audio.Media.DURATION,
+                    MediaStore.Audio.Media.DATE_MODIFIED,
+                    MediaStore.Audio.Media.DATA,
+                    MediaStore.Audio.Media.RELATIVE_PATH
+                )
+            } else {
+                arrayOf(
+                    MediaStore.Audio.Media._ID,
+                    MediaStore.Audio.Media.TITLE,
+                    MediaStore.Audio.Media.ARTIST,
+                    MediaStore.Audio.Media.DURATION,
+                    MediaStore.Audio.Media.DATE_MODIFIED,
+                    MediaStore.Audio.Media.DATA
+                )
+            }
+            val selection = if (hasRelativePath) {
+                "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?"
+            } else {
+                "${MediaStore.Audio.Media.DATA} LIKE ?"
+            }
             val selectionArgs = arrayOf("%Music/QuasarPlayer%")
             try {
                 context.contentResolver.query(
@@ -292,52 +322,191 @@ class LibraryRepository(private val context: Context, private val settingsReposi
         saveIndex(current)
     }
 
-    fun deleteTrack(track: Track) {
+    fun findMediaStoreUri(track: Track): Uri? {
         val uri = track.uri.toUri()
-
-        if (uri.scheme == "file" || track.uri.startsWith("/")) {
-            val path = uri.path ?: track.uri
-            val file = File(path)
-            if (file.exists()) file.delete()
-        } else if (uri.scheme == "content") {
-            try {
-                if (DocumentFile.isDocumentUri(context, uri) || uri.toString().contains("document")) {
-                    DocumentFile.fromSingleUri(context, uri)?.delete()
-                } else {
-                    context.contentResolver.delete(uri, null, null)
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
+        if (uri.scheme == "content" && uri.authority?.contains("media") == true) {
+            return uri
         }
+        val path = if (uri.scheme == "file") uri.path ?: track.uri else track.uri
+        val file = File(path)
 
-        if (!track.artworkPath.isNullOrEmpty()) {
-            val artFile = File(track.artworkPath)
-            if (artFile.exists()) artFile.delete()
-        }
-
+        // 1. Query MediaStore by DATA
         try {
-            val root = getMusicDirDocument()
-            root?.listFiles()?.forEach { f ->
-                val nameWithoutExt = f.name?.substringBeforeLast(".") ?: ""
-                if (nameWithoutExt.equals(track.title.replace(Regex("[^A-Za-z0-9 _-]"), "_").trim(), ignoreCase = true)) {
-                    f.delete()
+            val projection = arrayOf(MediaStore.Audio.Media._ID)
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                "${MediaStore.Audio.Media.DATA} = ?",
+                arrayOf(file.absolutePath),
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID))
+                    return ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
                 }
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+        } catch (_: Exception) {}
+
+        // 2. Query MediaStore by DISPLAY_NAME
+        try {
+            val projection = arrayOf(MediaStore.Audio.Media._ID)
+            context.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                "${MediaStore.Audio.Media.DISPLAY_NAME} = ?",
+                arrayOf(file.name),
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID))
+                    return ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                }
+            }
+        } catch (_: Exception) {}
+
+        // 3. If file exists, scan it to register in MediaStore
+        if (file.exists()) {
+            try {
+                var scannedUri: Uri? = null
+                val latch = java.util.concurrent.CountDownLatch(1)
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(file.absolutePath),
+                    null
+                ) { _, scanned ->
+                    scannedUri = scanned
+                    latch.countDown()
+                }
+                latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                if (scannedUri != null) return scannedUri
+            } catch (_: Exception) {}
+        }
+
+        return null
+    }
+
+    fun deleteTracks(tracks: List<Track>): DeleteResult {
+        if (tracks.isEmpty()) return DeleteResult.Success(0)
+
+        val directlyDeleted = mutableListOf<Track>()
+        val pendingConsent = mutableListOf<Track>()
+        val mediaStoreUris = mutableListOf<Uri>()
+
+        for (track in tracks) {
+            val uri = track.uri.toUri()
+            var deletedDirectly = false
+
+            if (uri.scheme == "content") {
+                if (DocumentFile.isDocumentUri(context, uri) || uri.toString().contains("document")) {
+                    try {
+                        deletedDirectly = DocumentFile.fromSingleUri(context, uri)?.delete() == true
+                    } catch (_: Exception) {}
+                } else if (uri.authority?.contains("media") == true) {
+                    try {
+                        val count = context.contentResolver.delete(uri, null, null)
+                        if (count > 0) deletedDirectly = true
+                    } catch (_: SecurityException) {
+                        // Requires user consent via MediaStore
+                    } catch (_: Exception) {}
+                }
+            } else if (uri.scheme == "file" || track.uri.startsWith("/")) {
+                val path = uri.path ?: track.uri
+                val file = File(path)
+                try {
+                    if (file.exists() && file.delete()) {
+                        deletedDirectly = true
+                        MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), null, null)
+                    }
+                } catch (_: SecurityException) {
+                    // Requires user consent via MediaStore
+                } catch (_: Exception) {}
+            }
+
+            if (deletedDirectly) {
+                directlyDeleted.add(track)
+            } else {
+                val mediaUri = findMediaStoreUri(track)
+                if (mediaUri != null) {
+                    mediaStoreUris.add(mediaUri)
+                    pendingConsent.add(track)
+                }
+            }
+        }
+
+        // Clean up tracks that were deleted directly
+        if (directlyDeleted.isNotEmpty()) {
+            finalizeTracksDeletion(directlyDeleted)
+        }
+
+        // If tracks require system consent
+        if (pendingConsent.isNotEmpty()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val pendingIntent = MediaStore.createDeleteRequest(context.contentResolver, mediaStoreUris)
+                return DeleteResult.RequiresConsent(
+                    intentSender = pendingIntent.intentSender,
+                    pendingTracks = pendingConsent,
+                    directlyDeletedTracks = directlyDeleted
+                )
+            } else if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+                for (mediaUri in mediaStoreUris) {
+                    try {
+                        val count = context.contentResolver.delete(mediaUri, null, null)
+                        if (count > 0) {
+                            val track = pendingConsent.firstOrNull { findMediaStoreUri(it) == mediaUri }
+                            if (track != null) {
+                                finalizeTracksDeletion(listOf(track))
+                                directlyDeleted.add(track)
+                            }
+                        }
+                    } catch (e: RecoverableSecurityException) {
+                        return DeleteResult.RequiresConsent(
+                            intentSender = e.userAction.actionIntent.intentSender,
+                            pendingTracks = pendingConsent,
+                            directlyDeletedTracks = directlyDeleted
+                        )
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+
+        return if (directlyDeleted.isNotEmpty()) {
+            DeleteResult.Success(directlyDeleted.size)
+        } else {
+            DeleteResult.Failed("Could not delete selected track(s) from storage")
+        }
+    }
+
+    fun finalizeTracksDeletion(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+
+        val trackIds = tracks.map { it.id }.toSet()
+        val trackUris = tracks.map { it.uri }.toSet()
+
+        for (track in tracks) {
+            if (!track.artworkPath.isNullOrEmpty()) {
+                val artFile = File(track.artworkPath)
+                if (artFile.exists()) artFile.delete()
+            }
+            val defaultArt = File(context.filesDir, "artworks/${track.id}.jpg")
+            if (defaultArt.exists()) defaultArt.delete()
         }
 
         val current = loadCachedIndex().toMutableList()
-        current.removeAll { it.id == track.id || it.uri == track.uri }
+        current.removeAll { it.id in trackIds || it.uri in trackUris }
         saveIndex(current)
 
         val playlists = listPlaylists()
         for (playlist in playlists) {
-            if (playlist.trackIds.removeAll { it == track.id }) {
+            val removed = playlist.trackIds.removeAll { it in trackIds }
+            if (removed) {
                 savePlaylist(playlist)
             }
         }
+    }
+
+    fun deleteTrack(track: Track): Boolean {
+        val result = deleteTracks(listOf(track))
+        return result is DeleteResult.Success
     }
 
     fun loadCachedIndex(): List<Track> {

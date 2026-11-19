@@ -13,6 +13,22 @@ enum class AppTheme {
     SYSTEM, LIGHT, DARK
 }
 
+enum class AudioBalancingMode(val displayName: String, val gainMb: Int) {
+    GENTLE("Gentle", 200),
+    BALANCED("Balanced", 350),
+    STRONG("Strong", 500);
+
+    companion object {
+        fun fromString(value: String?): AudioBalancingMode {
+            return try {
+                if (value != null) valueOf(value) else BALANCED
+            } catch (_: Exception) {
+                BALANCED
+            }
+        }
+    }
+}
+
 class SettingsRepository(private val context: Context) {
 
     private object PreferencesKeys {
@@ -23,6 +39,8 @@ class SettingsRepository(private val context: Context) {
         val LAST_YTDLP_CHECK = longPreferencesKey("last_ytdlp_check")
         val SLEEP_MODE_ENABLED = booleanPreferencesKey("sleep_mode_enabled")
         val SLEEP_MODE_END_TIMESTAMP = longPreferencesKey("sleep_mode_end_timestamp")
+        val AUDIO_BALANCING_ENABLED = booleanPreferencesKey("audio_balancing_enabled")
+        val AUDIO_BALANCING_MODE = stringPreferencesKey("audio_balancing_mode")
     }
 
     val themeFlow: Flow<AppTheme> = context.dataStore.data.map { prefs ->
@@ -55,6 +73,14 @@ class SettingsRepository(private val context: Context) {
 
     val sleepModeEndTimestampFlow: Flow<Long> = context.dataStore.data.map { prefs ->
         prefs[PreferencesKeys.SLEEP_MODE_END_TIMESTAMP] ?: 0L
+    }
+
+    val audioBalancingEnabledFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[PreferencesKeys.AUDIO_BALANCING_ENABLED] ?: true
+    }
+
+    val audioBalancingModeFlow: Flow<AudioBalancingMode> = context.dataStore.data.map { prefs ->
+        AudioBalancingMode.fromString(prefs[PreferencesKeys.AUDIO_BALANCING_MODE])
     }
 
     suspend fun setTheme(theme: AppTheme) {
@@ -96,6 +122,18 @@ class SettingsRepository(private val context: Context) {
     suspend fun setSleepModeEndTimestamp(timestamp: Long) {
         context.dataStore.edit { prefs ->
             prefs[PreferencesKeys.SLEEP_MODE_END_TIMESTAMP] = timestamp
+        }
+    }
+
+    suspend fun setAudioBalancingEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[PreferencesKeys.AUDIO_BALANCING_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setAudioBalancingMode(mode: AudioBalancingMode) {
+        context.dataStore.edit { prefs ->
+            prefs[PreferencesKeys.AUDIO_BALANCING_MODE] = mode.name
         }
     }
 }

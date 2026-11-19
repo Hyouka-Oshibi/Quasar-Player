@@ -45,6 +45,8 @@ fun SettingsScreen(
     val currentFolder by settingsRepository.musicFolderFlow.collectAsState(initial = "Music/QuasarPlayer")
     val sleepModeEnabled by settingsRepository.sleepModeEnabledFlow.collectAsState(initial = false)
     val sleepModeEndTimestamp by settingsRepository.sleepModeEndTimestampFlow.collectAsState(initial = 0L)
+    val audioBalancingEnabled by settingsRepository.audioBalancingEnabledFlow.collectAsState(initial = true)
+    val audioBalancingMode by settingsRepository.audioBalancingModeFlow.collectAsState(initial = AudioBalancingMode.BALANCED)
 
     var sleepHoursInput by remember { mutableStateOf("") }
     var sleepMinutesInput by remember { mutableStateOf("") }
@@ -124,6 +126,58 @@ fun SettingsScreen(
                             },
                             label = { Text(theme.name.lowercase().replaceFirstChar { it.uppercase() }) }
                         )
+                    }
+                }
+            }
+        }
+
+        // Audio Balancing Setting
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = "Audio Balancing", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Maintains consistent loudness across tracks (Stable Volume)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = audioBalancingEnabled,
+                        onCheckedChange = { enabled ->
+                            scope.launch { settingsRepository.setAudioBalancingEnabled(enabled) }
+                        }
+                    )
+                }
+
+                if (audioBalancingEnabled) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Balancing Strength",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AudioBalancingMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = audioBalancingMode == mode,
+                                onClick = {
+                                    scope.launch { settingsRepository.setAudioBalancingMode(mode) }
+                                },
+                                label = { Text(mode.displayName) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
