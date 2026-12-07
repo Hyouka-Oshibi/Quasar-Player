@@ -42,7 +42,7 @@ sealed class InstallLaunchResult {
 
 object AppUpdateChecker {
     private const val RELEASES_API_URL =
-        "https://api.github.com/repos/Hyouka-Oshibi/QuasarPlayer/releases/latest"
+        "https://api.github.com/repos/Hyouka-Oshibi/Quasar-Player/releases/latest"
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -242,7 +242,7 @@ object AppUpdateChecker {
             val releaseName = map["name"]?.toString()?.trim()?.ifEmpty { tagName } ?: tagName
             val releaseNotes = map["body"]?.toString()?.trim().orEmpty()
             val htmlUrl = map["html_url"]?.toString()?.trim()
-                ?: "https://github.com/Hyouka-Oshibi/QuasarPlayer/releases"
+                ?: "https://github.com/Hyouka-Oshibi/Quasar-Player/releases"
 
             val assets = map["assets"] as? List<*>
             val apkUrl = assets
