@@ -24,7 +24,9 @@ sealed class SharedTrackItem {
 
 data class SharedPlaylist(
     val name: String,
-    val items: List<SharedTrackItem>
+    val items: List<SharedTrackItem>,
+    val author: String? = null,
+    val note: String? = null
 )
 
 data class PlaylistEncodeResult(
@@ -42,7 +44,9 @@ sealed class ImportTrackSlot {
 
 data class PlaylistImportPlan(
     val playlistName: String,
-    val slots: List<ImportTrackSlot>
+    val slots: List<ImportTrackSlot>,
+    val author: String? = null,
+    val note: String? = null
 ) {
     val matchedCount: Int get() = slots.count { it is ImportTrackSlot.Matched }
     val missingDownloadableCount: Int get() = slots.count { it is ImportTrackSlot.MissingDownloadable }
@@ -56,7 +60,8 @@ data class ExtractedTrackSource(
 )
 
 object PlaylistShareCodec {
-    private const val PREFIX = "QPL1"
+    private const val PREFIX_V1 = "QPL1"
+    private const val PREFIX_V2 = "QPL2"
 
     private val ytUrlRegex = Regex("(?:youtube\\.com/watch\\?v=|youtu\\.be/|youtube\\.com/shorts/|youtube\\.com/embed/)([A-Za-z0-9_-]{11})")
     private val bracketIdRegex = Regex("\\[([^\\[\\]]+)\\]\\.[A-Za-z0-9]+$")
@@ -67,11 +72,14 @@ object PlaylistShareCodec {
     fun encode(
         playlistName: String,
         tracks: List<Track>,
+        author: String? = null,
+        note: String? = null,
         readPurl: (Track) -> String? = { null }
     ): PlaylistEncodeResult {
         val cleanName = playlistName.trim().ifEmpty { "Playlist" }
-        val encodedName = URLEncoder.encode(cleanName, StandardCharsets.UTF_8.name())
-            .replace("+", "%20")
+        val encodedName = percentEncode(cleanName)
+        val cleanAuthor = author?.trim()?.take(60)?.ifEmpty { null }
+        val cleanNote = note?.trim()?.replace(Regex("\\s+"), " ")?.take(140)?.ifEmpty { null }
 
         var downloadableCount = 0
         var localOnlyCount = 0
@@ -99,7 +107,15 @@ object PlaylistShareCodec {
             }
         }
 
-        val code = "$PREFIX|$encodedName|${encodedItems.joinToString(",")}"
+        val itemsStr = encodedItems.joinToString(",")
+        val code = if (cleanAuthor != null || cleanNote != null) {
+            val encodedAuthor = cleanAuthor?.let { percentEncode(it) }.orEmpty()
+            val encodedNote = cleanNote?.let { percentEncode(it) }.orEmpty()
+            "$PREFIX_V2|$encodedName|$encodedAuthor|$encodedNote|$itemsStr"
+        } else {
+            "$PREFIX_V1|$encodedName|$itemsStr"
+        }
+
         return PlaylistEncodeResult(
             code = code,
             totalCount = tracks.size,
@@ -108,27 +124,64 @@ object PlaylistShareCodec {
         )
     }
 
+    fun formatShareMessage(
+        playlistName: String,
+        author: String?,
+        note: String?,
+        code: String
+    ): String {
+        val cleanName = playlistName.trim().ifEmpty { "Playlist" }
+        val cleanAuthor = author?.trim()?.ifEmpty { null }
+        val cleanNote = note?.trim()?.ifEmpty { null }
+        return buildString {
+            append(cleanName)
+            if (cleanAuthor != null) append(" — by $cleanAuthor")
+            if (cleanNote != null) append("\n\"$cleanNote\"")
+            append("\n")
+            append(code)
+        }
+    }
+
     fun decode(rawInput: String?): SharedPlaylist? {
         if (rawInput.isNullOrBlank()) return null
 
-        val startIdx = rawInput.indexOf("$PREFIX|")
-        if (startIdx == -1) return null
+        val idxV2 = rawInput.indexOf("$PREFIX_V2|")
+        val idxV1 = rawInput.indexOf("$PREFIX_V1|")
+        val startIdx = when {
+            idxV2 != -1 && idxV1 != -1 -> minOf(idxV2, idxV1)
+            idxV2 != -1 -> idxV2
+            idxV1 != -1 -> idxV1
+            else -> return null
+        }
 
         // Extract the contiguous share token so extra surrounding chat text is ignored
         val tail = rawInput.substring(startIdx)
         val endIdx = tail.indexOfFirst { it.isWhitespace() }
         val token = if (endIdx == -1) tail else tail.substring(0, endIdx)
 
-        val parts = token.split('|', limit = 3)
-        if (parts.size != 3 || parts[0] != PREFIX) return null
+        val name: String
+        val author: String?
+        val note: String?
+        val itemsPart: String
 
-        val name = try {
-            URLDecoder.decode(parts[1], StandardCharsets.UTF_8.name()).trim()
-        } catch (_: Exception) {
-            parts[1].trim()
-        }.ifEmpty { "Imported Playlist" }
+        if (token.startsWith("$PREFIX_V2|")) {
+            val parts = token.split('|', limit = 5)
+            if (parts.size != 5 || parts[0] != PREFIX_V2) return null
+            name = percentDecode(parts[1]).ifEmpty { "Imported Playlist" }
+            author = percentDecode(parts[2]).ifEmpty { null }
+            note = percentDecode(parts[3]).ifEmpty { null }
+            itemsPart = parts[4].trim()
+        } else if (token.startsWith("$PREFIX_V1|")) {
+            val parts = token.split('|', limit = 3)
+            if (parts.size != 3 || parts[0] != PREFIX_V1) return null
+            name = percentDecode(parts[1]).ifEmpty { "Imported Playlist" }
+            author = null
+            note = null
+            itemsPart = parts[2].trim()
+        } else {
+            return null
+        }
 
-        val itemsPart = parts[2].trim()
         if (itemsPart.isEmpty()) return null
 
         val items = mutableListOf<SharedTrackItem>()
@@ -173,7 +226,12 @@ object PlaylistShareCodec {
         }
 
         if (items.isEmpty()) return null
-        return SharedPlaylist(name = name, items = items)
+        return SharedPlaylist(
+            name = name,
+            items = items,
+            author = author,
+            note = note
+        )
     }
 
     fun toSharedTrackItem(
@@ -371,7 +429,9 @@ object PlaylistShareCodec {
 
         return PlaylistImportPlan(
             playlistName = shared.name,
-            slots = slots
+            slots = slots,
+            author = shared.author,
+            note = shared.note
         )
     }
 
@@ -561,6 +621,19 @@ object PlaylistShareCodec {
             .replace(Regex("[^a-z0-9\\s]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+    }
+
+    private fun percentEncode(raw: String): String {
+        return URLEncoder.encode(raw, StandardCharsets.UTF_8.name())
+            .replace("+", "%20")
+    }
+
+    private fun percentDecode(encoded: String): String {
+        return try {
+            URLDecoder.decode(encoded, StandardCharsets.UTF_8.name()).trim()
+        } catch (_: Exception) {
+            encoded.trim()
+        }
     }
 
     private fun base64UrlEncode(text: String): String {

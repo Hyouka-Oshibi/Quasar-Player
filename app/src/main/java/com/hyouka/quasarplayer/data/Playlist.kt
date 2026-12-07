@@ -5,5 +5,7 @@ data class Playlist(
     val created: Long,
     val trackIds: MutableList<String> = mutableListOf(),
     val uri: String? = null,
-    val isPinned: Boolean = false
+    val isPinned: Boolean = false,
+    val author: String? = null,
+    val note: String? = null
 )

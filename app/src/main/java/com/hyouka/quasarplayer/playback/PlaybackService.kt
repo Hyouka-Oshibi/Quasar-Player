@@ -8,17 +8,24 @@ import android.media.AudioManager
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.core.net.toUri
+import androidx.core.os.bundleOf
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.hyouka.quasarplayer.ui.settings.AudioBalancingMode
@@ -36,6 +43,18 @@ import java.io.File
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackService : MediaSessionService() {
+
+    companion object {
+        const val COMMAND_QUEUE_NEXT = "com.hyouka.quasarplayer.COMMAND_QUEUE_NEXT"
+        const val ARG_TRACK_ID = "track_id"
+        const val ARG_TRACK_URI = "track_uri"
+        const val ARG_TRACK_TITLE = "track_title"
+        const val ARG_TRACK_ARTIST = "track_artist"
+        const val ARG_TRACK_ARTWORK_PATH = "track_artwork_path"
+        const val RESULT_HANDLED = "handled"
+        const val RESULT_MOVED = "moved"
+        const val RESULT_ALREADY_PLAYING = "already_playing"
+    }
 
     private var mediaSession: MediaSession? = null
     private var sleepModeEnabled = false
@@ -218,6 +237,32 @@ class PlaybackService : MediaSessionService() {
     }
 
     private inner class MediaSessionCallback : MediaSession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                .buildUpon()
+                .add(SessionCommand(COMMAND_QUEUE_NEXT, Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == COMMAND_QUEUE_NEXT) {
+                val resultBundle = handleQueueNextCommand(session.player, args)
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, resultBundle))
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
+
         override fun onAddMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -278,6 +323,97 @@ class PlaybackService : MediaSessionService() {
             }
             return super.onPlaybackResumption(mediaSession, controller)
         }
+    }
+
+    private fun handleQueueNextCommand(player: Player, args: Bundle): Bundle {
+        val exoPlayer = player as? ExoPlayer ?: return bundleOf(RESULT_HANDLED to false)
+        val count = exoPlayer.mediaItemCount
+        val currentIdx = exoPlayer.currentMediaItemIndex
+        if (count <= 0 || currentIdx !in 0 until count) {
+            return bundleOf(RESULT_HANDLED to false)
+        }
+
+        val trackId = args.getString(ARG_TRACK_ID)?.takeIf { it.isNotBlank() }
+            ?: return bundleOf(RESULT_HANDLED to false)
+        val trackUri = args.getString(ARG_TRACK_URI).orEmpty()
+        val title = args.getString(ARG_TRACK_TITLE) ?: "Unknown Title"
+        val artist = args.getString(ARG_TRACK_ARTIST) ?: "Unknown Artist"
+        val artworkPath = args.getString(ARG_TRACK_ARTWORK_PATH)
+
+        val existingIdx = (0 until count).firstOrNull { exoPlayer.getMediaItemAt(it).mediaId == trackId } ?: -1
+        if (existingIdx == currentIdx) {
+            return bundleOf(RESULT_HANDLED to true, RESULT_ALREADY_PLAYING to true, RESULT_MOVED to false)
+        }
+
+        val shuffleEnabled = exoPlayer.shuffleModeEnabled
+
+        if (shuffleEnabled) {
+            val timeline = exoPlayer.currentTimeline
+            val currentOrder = mutableListOf<Int>()
+            var idx = timeline.getFirstWindowIndex(true)
+            while (idx != C.INDEX_UNSET && currentOrder.size < count) {
+                currentOrder.add(idx)
+                idx = timeline.getNextWindowIndex(idx, Player.REPEAT_MODE_OFF, true)
+            }
+            if (currentOrder.size < count) {
+                for (i in 0 until count) {
+                    if (i !in currentOrder) currentOrder.add(i)
+                }
+            }
+
+            return if (existingIdx != -1) {
+                val newOrder = QueueOrderHelper.moveToNextInShuffleOrder(currentOrder, currentIdx, existingIdx)
+                exoPlayer.setShuffleOrder(
+                    ShuffleOrder.DefaultShuffleOrder(newOrder.toIntArray(), kotlin.random.Random.nextLong())
+                )
+                bundleOf(RESULT_HANDLED to true, RESULT_MOVED to true)
+            } else {
+                val newItem = buildMediaItem(trackId, trackUri, title, artist, artworkPath)
+                val newIdx = count
+                exoPlayer.addMediaItem(newIdx, newItem)
+                val newOrder = QueueOrderHelper.insertNextInShuffleOrder(currentOrder, currentIdx, newIdx)
+                exoPlayer.setShuffleOrder(
+                    ShuffleOrder.DefaultShuffleOrder(newOrder.toIntArray(), kotlin.random.Random.nextLong())
+                )
+                bundleOf(RESULT_HANDLED to true, RESULT_MOVED to false)
+            }
+        } else {
+            return if (existingIdx != -1) {
+                if (existingIdx != currentIdx + 1) {
+                    val targetIdx = QueueOrderHelper.moveTargetIndexLinear(currentIdx, existingIdx)
+                    exoPlayer.moveMediaItem(existingIdx, targetIdx)
+                }
+                bundleOf(RESULT_HANDLED to true, RESULT_MOVED to true)
+            } else {
+                val newItem = buildMediaItem(trackId, trackUri, title, artist, artworkPath)
+                exoPlayer.addMediaItem(currentIdx + 1, newItem)
+                bundleOf(RESULT_HANDLED to true, RESULT_MOVED to false)
+            }
+        }
+    }
+
+    private fun buildMediaItem(
+        trackId: String,
+        trackUri: String,
+        title: String,
+        artist: String,
+        artworkPath: String?
+    ): MediaItem {
+        val uri = parseUri(trackUri)
+        val metadataBuilder = MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(artist)
+        if (!artworkPath.isNullOrBlank()) {
+            val artFile = File(artworkPath)
+            if (artFile.exists() && artFile.length() > 0L) {
+                metadataBuilder.setArtworkUri(Uri.fromFile(artFile))
+            }
+        }
+        return MediaItem.Builder()
+            .setMediaId(trackId)
+            .setUri(uri)
+            .setMediaMetadata(metadataBuilder.build())
+            .build()
     }
 
     private fun parseUri(raw: String): Uri {

@@ -57,6 +57,12 @@ class LibraryRepository(private val context: Context, private val settingsReposi
             prefs.edit { putBoolean("sort_ascending", value) }
         }
 
+    var savedLastAuthor: String
+        get() = prefs.getString("last_share_author", "") ?: ""
+        set(value) {
+            prefs.edit { putString("last_share_author", value.trim()) }
+        }
+
     private val resultsCache = java.util.concurrent.ConcurrentHashMap<Pair<SourceType, String>, List<SearchResult>>()
 
     fun getCachedResults(source: SourceType, query: String): List<SearchResult>? {
@@ -693,18 +699,38 @@ class LibraryRepository(private val context: Context, private val settingsReposi
                     val lines = reader.readLines()
                     if (lines.size >= 2) {
                         val name = lines[0].removeSuffix(".m3u").trim().ifEmpty { "Playlist" }
-                        val rawTrackIds = if (lines.size > 2) lines.subList(2, lines.size) else emptyList()
-                        val trackIds = rawTrackIds
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() }
-                            .distinct()
-                            .toMutableList()
+                        val rawBody = if (lines.size > 2) lines.subList(2, lines.size) else emptyList()
+                        var parsedAuthor: String? = null
+                        var parsedNote: String? = null
+                        val trackIds = mutableListOf<String>()
+                        for (rawLine in rawBody) {
+                            val trimmed = rawLine.trim()
+                            if (trimmed.isEmpty()) continue
+                            when {
+                                trimmed.startsWith("#QUASAR_AUTHOR:") -> {
+                                    parsedAuthor = trimmed.removePrefix("#QUASAR_AUTHOR:").trim().ifEmpty { null }
+                                }
+                                trimmed.startsWith("#QUASAR_NOTE:") -> {
+                                    parsedNote = trimmed.removePrefix("#QUASAR_NOTE:").trim().ifEmpty { null }
+                                }
+                                trimmed.startsWith("#") -> {
+                                    // Ignore other comment/metadata lines
+                                }
+                                else -> {
+                                    if (!trackIds.contains(trimmed)) {
+                                        trackIds.add(trimmed)
+                                    }
+                                }
+                            }
+                        }
                         Playlist(
                             name = name,
                             created = actualFile.lastModified(),
                             trackIds = trackIds,
                             uri = actualFile.uri.toString(),
-                            isPinned = pinnedIndexMap.containsKey(normalizePlaylistKey(name))
+                            isPinned = pinnedIndexMap.containsKey(normalizePlaylistKey(name)),
+                            author = parsedAuthor,
+                            note = parsedNote
                         )
                     } else if (lines.size == 1) {
                         val name = lines[0].removeSuffix(".m3u").trim().ifEmpty { "Playlist" }
@@ -742,6 +768,20 @@ class LibraryRepository(private val context: Context, private val settingsReposi
     }
 
     fun renamePlaylist(playlist: Playlist, newName: String): Boolean {
+        return updatePlaylistDetails(
+            playlist = playlist,
+            newName = newName,
+            newAuthor = playlist.author,
+            newNote = playlist.note
+        )
+    }
+
+    fun updatePlaylistDetails(
+        playlist: Playlist,
+        newName: String,
+        newAuthor: String?,
+        newNote: String?
+    ): Boolean {
         val sanitizedNew = sanitizePlaylistName(newName)
         val oldKey = normalizePlaylistKey(playlist.name)
         val newKey = sanitizedNew.lowercase()
@@ -824,9 +864,13 @@ class LibraryRepository(private val context: Context, private val settingsReposi
             }
         }
 
+        val cleanAuthor = newAuthor?.trim()?.replace(Regex("[\\r\\n]+"), " ")?.take(60)?.ifEmpty { null }
+        val cleanNote = newNote?.trim()?.replace(Regex("[\\r\\n]+"), " ")?.take(140)?.ifEmpty { null }
         val updatedPlaylist = playlist.copy(
             name = sanitizedNew,
-            uri = renamedDoc?.uri?.toString() ?: playlist.uri
+            uri = renamedDoc?.uri?.toString() ?: playlist.uri,
+            author = cleanAuthor,
+            note = cleanNote
         )
         savePlaylist(updatedPlaylist)
 
@@ -937,11 +981,20 @@ class LibraryRepository(private val context: Context, private val settingsReposi
         val allTracks = loadCachedIndex().associateBy { it.id }
         val totalSeconds = playlist.trackIds.sumOf { allTracks[it]?.durationMs ?: 0L } / 1000L
 
+        val cleanAuthor = playlist.author?.trim()?.replace(Regex("[\\r\\n]+"), " ")?.take(60)?.ifEmpty { null }
+        val cleanNote = playlist.note?.trim()?.replace(Regex("[\\r\\n]+"), " ")?.take(140)?.ifEmpty { null }
+
         try {
             openPlaylistOutputStream(file.uri)?.use { stream ->
                 stream.bufferedWriter().use { out ->
                     out.write(sanitizedName + "\n")
                     out.write(totalSeconds.toString() + "\n")
+                    if (cleanAuthor != null) {
+                        out.write("#QUASAR_AUTHOR:$cleanAuthor\n")
+                    }
+                    if (cleanNote != null) {
+                        out.write("#QUASAR_NOTE:$cleanNote\n")
+                    }
                     playlist.trackIds.forEach { trackId ->
                         out.write(trackId + "\n")
                     }

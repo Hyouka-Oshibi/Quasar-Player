@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.ui.unit.dp
@@ -66,7 +68,9 @@ enum class SortMode {
 fun LibraryScreen(
     libraryRepository: LibraryRepository,
     playerController: PlayerController,
-    playlistImporter: PlaylistImporter
+    playlistImporter: PlaylistImporter,
+    pendingOpenPlaylistName: String? = null,
+    onPendingOpenPlaylistHandled: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -109,7 +113,8 @@ fun LibraryScreen(
     var trackToDelete by remember { mutableStateOf<Track?>(null) }
     var playlistForDetailSheet by remember { mutableStateOf<Playlist?>(null) }
     var playlistForActionSheet by remember { mutableStateOf<Playlist?>(null) }
-    var playlistToRename by remember { mutableStateOf<Playlist?>(null) }
+    var playlistToEdit by remember { mutableStateOf<Playlist?>(null) }
+    var playlistToShare by remember { mutableStateOf<Playlist?>(null) }
     var playlistToDelete by remember { mutableStateOf<Playlist?>(null) }
     var showRenameDialog by remember { mutableStateOf<Track?>(null) }
     var showAddToPlaylistDialog by remember { mutableStateOf<Track?>(null) }
@@ -120,6 +125,7 @@ fun LibraryScreen(
 
     val importProgress by playlistImporter.progress.collectAsState()
     val importerLibraryVersion by playlistImporter.libraryVersion.collectAsState()
+    val playerState by playerController.state.collectAsState()
 
     val refreshLibrary: () -> Unit = {
         scope.launch(Dispatchers.IO) {
@@ -134,34 +140,67 @@ fun LibraryScreen(
         }
     }
 
-    val copyPlaylistShareCode: (Playlist) -> Unit = { targetPlaylist ->
-        scope.launch(Dispatchers.IO) {
-            val orderedTracks = targetPlaylist.trackIds
-                .distinct()
-                .mapNotNull { id -> tracks.find { it.id == id } }
-            if (orderedTracks.isEmpty()) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Cannot share an empty playlist", Toast.LENGTH_SHORT).show()
-                }
-            } else {
-                val encoded = PlaylistShareCodec.encode(
-                    playlistName = targetPlaylist.name,
-                    tracks = orderedTracks,
-                    readPurl = { libraryRepository.readOpusPurl(it) }
-                )
-                withContext(Dispatchers.Main) {
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Quasar Playlist", encoded.code))
-                    val msg = if (encoded.localOnlyCount > 0) {
-                        "Copied share code (${encoded.downloadableCount} online, ${encoded.localOnlyCount} local-only)"
-                    } else {
-                        "Copied share code (${encoded.totalCount} tracks, ${encoded.code.length} chars)"
+    val openSharePlaylistDialog: (Playlist) -> Unit = { targetPlaylist ->
+        val orderedCount = targetPlaylist.trackIds.distinct().count { id -> tracks.any { it.id == id } }
+        if (orderedCount == 0) {
+            Toast.makeText(context, "Cannot share an empty playlist", Toast.LENGTH_SHORT).show()
+        } else {
+            playlistToShare = targetPlaylist
+        }
+    }
+
+    val executePlaylistShare: (Playlist, String, String?, String?, Boolean) -> Unit =
+        { targetPlaylist, shareName, authorInput, noteInput, useShareSheet ->
+            scope.launch(Dispatchers.IO) {
+                val orderedTracks = targetPlaylist.trackIds
+                    .distinct()
+                    .mapNotNull { id -> tracks.find { it.id == id } }
+                if (orderedTracks.isEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "Cannot share an empty playlist", Toast.LENGTH_SHORT).show()
                     }
-                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                } else {
+                    val cleanName = shareName.trim().ifEmpty { targetPlaylist.name }
+                    val cleanAuthor = authorInput?.trim()?.ifEmpty { null }
+                    val cleanNote = noteInput?.trim()?.ifEmpty { null }
+                    if (cleanAuthor != null) {
+                        libraryRepository.savedLastAuthor = cleanAuthor
+                    }
+                    val encoded = PlaylistShareCodec.encode(
+                        playlistName = cleanName,
+                        tracks = orderedTracks,
+                        author = cleanAuthor,
+                        note = cleanNote,
+                        readPurl = { libraryRepository.readOpusPurl(it) }
+                    )
+                    withContext(Dispatchers.Main) {
+                        if (useShareSheet) {
+                            val shareText = PlaylistShareCodec.formatShareMessage(
+                                playlistName = cleanName,
+                                author = cleanAuthor,
+                                note = cleanNote,
+                                code = encoded.code
+                            )
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, cleanName)
+                                putExtra(Intent.EXTRA_TEXT, shareText)
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, "Share Playlist"))
+                        } else {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Quasar Playlist", encoded.code))
+                            val msg = if (encoded.localOnlyCount > 0) {
+                                "Copied share code (${encoded.downloadableCount} online, ${encoded.localOnlyCount} local-only)"
+                            } else {
+                                "Copied share code (${encoded.totalCount} tracks, ${encoded.code.length} chars)"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
             }
         }
-    }
 
     LaunchedEffect(importerLibraryVersion) {
         if (importerLibraryVersion > 0L) {
@@ -222,6 +261,25 @@ fun LibraryScreen(
 
     LaunchedEffect(Unit) {
         refreshLibrary()
+    }
+
+    LaunchedEffect(pendingOpenPlaylistName) {
+        val targetName = pendingOpenPlaylistName ?: return@LaunchedEffect
+        selectedTab = LibraryTab.PLAYLISTS
+        val (loadedTracks, loadedPlaylists) = withContext(Dispatchers.IO) {
+            val t = libraryRepository.loadCachedIndex().ifEmpty { libraryRepository.scanLibrary() }
+            val p = libraryRepository.listPlaylists()
+            t to p
+        }
+        tracks = loadedTracks
+        playlists = loadedPlaylists
+        val matched = loadedPlaylists.firstOrNull {
+            it.name.equals(targetName, ignoreCase = true)
+        }
+        if (matched != null) {
+            playlistForDetailSheet = matched
+        }
+        onPendingOpenPlaylistHandled()
     }
 
     val filteredAndSortedTracks = remember(tracks, searchQuery, sortMode, sortAscending) {
@@ -596,7 +654,12 @@ fun LibraryScreen(
                                     val playlistTracks = tracks.filter { playlist.trackIds.contains(it.id) }
                                     val totalDurationMs = playlistTracks.sumOf { it.durationMs }
                                     val durationText = formatPlaylistDuration(totalDurationMs)
-                                    val subtitleText = if (playlistTracks.isEmpty()) "0 tracks" else "${playlistTracks.size} tracks • $durationText"
+                                    val countAndDuration = if (playlistTracks.isEmpty()) "0 tracks" else "${playlistTracks.size} tracks • $durationText"
+                                    val subtitleText = if (!playlist.author.isNullOrBlank()) {
+                                        "by ${playlist.author} • $countAndDuration"
+                                    } else {
+                                        countAndDuration
+                                    }
 
                                     ListItem(
                                         headlineContent = {
@@ -678,7 +741,12 @@ fun LibraryScreen(
         }
         val totalDurationMs = playlistTracks.sumOf { it.durationMs }
         val durationText = formatPlaylistDuration(totalDurationMs)
-        val subtitleText = if (playlistTracks.isEmpty()) "0 tracks" else "${playlistTracks.size} tracks • $durationText"
+        val countAndDuration = if (playlistTracks.isEmpty()) "0 tracks" else "${playlistTracks.size} tracks • $durationText"
+        val subtitleText = if (!activePlaylist.author.isNullOrBlank()) {
+            "by ${activePlaylist.author} • $countAndDuration"
+        } else {
+            countAndDuration
+        }
 
         val reorderState = rememberReorderableLazyListState(onMove = { from, to ->
             val updated = playlistTracks.toMutableList().apply {
@@ -729,11 +797,20 @@ fun LibraryScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (!activePlaylist.note.isNullOrBlank()) {
+                            Text(
+                                text = "\"${activePlaylist.note}\"",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontStyle = FontStyle.Italic,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2
+                            )
+                        }
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
-                            onClick = { copyPlaylistShareCode(activePlaylist) },
+                            onClick = { openSharePlaylistDialog(activePlaylist) },
                             enabled = playlistTracks.isNotEmpty()
                         ) {
                             Icon(Icons.Default.Share, contentDescription = "Share Playlist")
@@ -838,6 +915,9 @@ fun LibraryScreen(
                                                 val pIndex = playlistTracks.indexOf(pTrack)
                                                 playerController.playTrackList(playlistTracks, pIndex, playlistName = activePlaylist.name)
                                                 saveAndDismiss()
+                                            },
+                                            onLongClick = {
+                                                trackForActionSheet = pTrack
                                             }
                                         )
                                 )
@@ -853,7 +933,12 @@ fun LibraryScreen(
     // Playlist Long-Press Action Sheet
     playlistForActionSheet?.let { targetPlaylist ->
         val pTracks = tracks.filter { targetPlaylist.trackIds.contains(it.id) }
-        val pSubtitle = if (pTracks.isEmpty()) "0 tracks" else "${pTracks.size} tracks • ${formatPlaylistDuration(pTracks.sumOf { it.durationMs })}"
+        val pCountAndDur = if (pTracks.isEmpty()) "0 tracks" else "${pTracks.size} tracks • ${formatPlaylistDuration(pTracks.sumOf { it.durationMs })}"
+        val pSubtitle = if (!targetPlaylist.author.isNullOrBlank()) {
+            "by ${targetPlaylist.author} • $pCountAndDur"
+        } else {
+            pCountAndDur
+        }
 
         ModalBottomSheet(onDismissRequest = { playlistForActionSheet = null }) {
             Column(
@@ -898,28 +983,28 @@ fun LibraryScreen(
                     )
                 )
 
-                // Rename Playlist
+                // Edit Playlist (Name, Author, Note)
                 ListItem(
-                    headlineContent = { Text("Rename Playlist") },
+                    headlineContent = { Text("Edit Playlist") },
                     leadingContent = { Icon(Icons.Default.Edit, contentDescription = null) },
                     colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                     modifier = Modifier.combinedClickable(
                         onClick = {
-                            playlistToRename = targetPlaylist
+                            playlistToEdit = targetPlaylist
                             playlistForActionSheet = null
                         }
                     )
                 )
 
-                // Copy Share Code
+                // Share Playlist (opens Share popup with name, author, note)
                 ListItem(
-                    headlineContent = { Text("Copy Share Code") },
-                    leadingContent = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                    headlineContent = { Text("Share Playlist") },
+                    leadingContent = { Icon(Icons.Default.Share, contentDescription = null) },
                     colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                     modifier = Modifier.combinedClickable(
                         onClick = {
                             playlistForActionSheet = null
-                            copyPlaylistShareCode(targetPlaylist)
+                            openSharePlaylistDialog(targetPlaylist)
                         }
                     )
                 )
@@ -948,33 +1033,62 @@ fun LibraryScreen(
         }
     }
 
-    // Rename Playlist Dialog
-    playlistToRename?.let { targetPlaylist ->
+    // Edit Playlist Dialog (Name, Author, Note)
+    playlistToEdit?.let { targetPlaylist ->
         var newPlaylistName by remember(targetPlaylist.name, targetPlaylist.uri) { mutableStateOf(targetPlaylist.name) }
+        var newAuthor by remember(targetPlaylist.name, targetPlaylist.uri) { mutableStateOf(targetPlaylist.author.orEmpty()) }
+        var newNote by remember(targetPlaylist.name, targetPlaylist.uri) { mutableStateOf(targetPlaylist.note.orEmpty()) }
+
         AlertDialog(
-            onDismissRequest = { playlistToRename = null },
-            title = { Text("Rename Playlist") },
+            onDismissRequest = { playlistToEdit = null },
+            title = { Text("Edit Playlist") },
             text = {
-                OutlinedTextField(
-                    value = newPlaylistName,
-                    onValueChange = { newPlaylistName = it },
-                    label = { Text("Playlist Name") },
-                    singleLine = true
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        label = { Text("Playlist Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newAuthor,
+                        onValueChange = { newAuthor = it },
+                        label = { Text("Author (optional)") },
+                        placeholder = { Text("Leave blank to skip") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newNote,
+                        onValueChange = { newNote = it },
+                        label = { Text("Note (optional)") },
+                        placeholder = { Text("Short description...") },
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         val cleanName = newPlaylistName.trim().removeSuffix(".m3u").trim()
                         if (cleanName.isNotBlank()) {
-                            playlistToRename = null
+                            val authorVal = newAuthor.trim().ifEmpty { null }
+                            val noteVal = newNote.trim().ifEmpty { null }
+                            playlistToEdit = null
                             scope.launch(Dispatchers.IO) {
-                                val renamed = libraryRepository.renamePlaylist(targetPlaylist, cleanName)
+                                val updated = libraryRepository.updatePlaylistDetails(
+                                    playlist = targetPlaylist,
+                                    newName = cleanName,
+                                    newAuthor = authorVal,
+                                    newNote = noteVal
+                                )
                                 val loadedPlaylists = libraryRepository.listPlaylists()
                                 withContext(Dispatchers.Main) {
                                     playlists = loadedPlaylists
-                                    if (renamed) {
-                                        Toast.makeText(context, "Renamed to '$cleanName'", Toast.LENGTH_SHORT).show()
+                                    if (updated) {
+                                        Toast.makeText(context, "Saved '$cleanName'", Toast.LENGTH_SHORT).show()
                                     } else {
                                         Toast.makeText(context, "A playlist named '$cleanName' already exists", Toast.LENGTH_LONG).show()
                                     }
@@ -987,7 +1101,98 @@ fun LibraryScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { playlistToRename = null }) {
+                TextButton(onClick = { playlistToEdit = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Share Playlist Dialog (Name, optional Author, optional Note, Copy or Share Sheet)
+    playlistToShare?.let { targetPlaylist ->
+        var shareName by remember(targetPlaylist.name, targetPlaylist.uri) { mutableStateOf(targetPlaylist.name) }
+        var shareAuthor by remember(targetPlaylist.name, targetPlaylist.uri) {
+            mutableStateOf(
+                targetPlaylist.author?.takeIf { it.isNotBlank() }
+                    ?: libraryRepository.savedLastAuthor
+            )
+        }
+        var shareNote by remember(targetPlaylist.name, targetPlaylist.uri) { mutableStateOf(targetPlaylist.note.orEmpty()) }
+        val trackCount = targetPlaylist.trackIds.distinct().count { id -> tracks.any { it.id == id } }
+
+        AlertDialog(
+            onDismissRequest = { playlistToShare = null },
+            title = { Text("Share Playlist") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = shareName,
+                        onValueChange = { shareName = it },
+                        label = { Text("Playlist Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = shareAuthor,
+                        onValueChange = { shareAuthor = it },
+                        label = { Text("Author (optional)") },
+                        placeholder = { Text("Leave blank to skip") },
+                        trailingIcon = {
+                            if (shareAuthor.isNotEmpty()) {
+                                IconButton(onClick = { shareAuthor = "" }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Clear Author")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = shareNote,
+                        onValueChange = { shareNote = it },
+                        label = { Text("Note (optional)") },
+                        placeholder = { Text("e.g. Late night drive vibes") },
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "$trackCount track(s) • Changes here only affect the shared code",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val nameVal = shareName
+                            val authorVal = shareAuthor
+                            val noteVal = shareNote
+                            playlistToShare = null
+                            executePlaylistShare(targetPlaylist, nameVal, authorVal, noteVal, true)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Share via Apps...")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val nameVal = shareName
+                        val authorVal = shareAuthor
+                        val noteVal = shareNote
+                        playlistToShare = null
+                        executePlaylistShare(targetPlaylist, nameVal, authorVal, noteVal, false)
+                    }
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Copy Code")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { playlistToShare = null }) {
                     Text("Cancel")
                 }
             }
@@ -1008,6 +1213,36 @@ fun LibraryScreen(
                     modifier = Modifier.basicMarquee()
                 )
                 Spacer(modifier = Modifier.height(16.dp))
+
+                // Play Next (shown on top while a track is active in the player)
+                if (playerState.currentTrack != null && playerState.currentTrack?.id != targetTrack.id) {
+                    ListItem(
+                        headlineContent = { Text("Play Next") },
+                        supportingContent = { Text("Queue right after the current song") },
+                        leadingContent = {
+                            Icon(
+                                Icons.Default.QueuePlayNext,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                        modifier = Modifier.combinedClickable(
+                            onClick = {
+                                trackForActionSheet = null
+                                playerController.queueTrackNext(targetTrack) { handled, moved, alreadyPlaying ->
+                                    val msg = when {
+                                        !handled -> "Could not add to queue"
+                                        alreadyPlaying -> "Already playing '${targetTrack.title}'"
+                                        moved -> "Moved '${targetTrack.title}' to play next"
+                                        else -> "Added '${targetTrack.title}' to play next"
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        )
+                    )
+                }
 
                 // Enter Multi-Select Mode
                 ListItem(
@@ -1250,6 +1485,7 @@ fun LibraryScreen(
                             if (decoded == null) {
                                 clipboardError = "No valid Quasar playlist code found in clipboard"
                             } else {
+                                val typedName = playlistName.trim().removeSuffix(".m3u").trim()
                                 showCreatePlaylistDialog = false
                                 scope.launch(Dispatchers.IO) {
                                     val currentTracks = libraryRepository.loadCachedIndex().ifEmpty { tracks }
@@ -1258,7 +1494,12 @@ fun LibraryScreen(
                                         libraryTracks = currentTracks,
                                         readPurl = { libraryRepository.readOpusPurl(it) }
                                     )
-                                    val suggestedName = libraryRepository.generateUniquePlaylistName(decoded.name, playlists)
+                                    val preferredBase = typedName.ifEmpty { decoded.name }
+                                    val suggestedName = if (typedName.isNotEmpty()) {
+                                        typedName
+                                    } else {
+                                        libraryRepository.generateUniquePlaylistName(preferredBase, playlists)
+                                    }
                                     withContext(Dispatchers.Main) {
                                         pendingImportName = suggestedName
                                         pendingImportPlan = plan
@@ -1310,18 +1551,32 @@ fun LibraryScreen(
 
     // Import Playlist Preview Dialog
     pendingImportPlan?.let { plan ->
+        var editableImportName by remember(plan) { mutableStateOf(pendingImportName) }
+        val normalizedTarget = libraryRepository.sanitizePlaylistName(editableImportName.ifBlank { plan.playlistName }).lowercase()
+        val willOverwriteExisting = playlists.any {
+            libraryRepository.sanitizePlaylistName(it.name).lowercase() == normalizedTarget
+        }
+
         AlertDialog(
             onDismissRequest = { pendingImportPlan = null },
             title = { Text("Import Playlist") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
-                        value = pendingImportName,
-                        onValueChange = { pendingImportName = it },
+                        value = editableImportName,
+                        onValueChange = { editableImportName = it },
                         label = { Text("Playlist Name") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    if (willOverwriteExisting) {
+                        Text(
+                            text = "Note: A playlist with this name already exists and will be updated.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
 
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1332,6 +1587,23 @@ fun LibraryScreen(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
+                            if (!plan.author.isNullOrBlank()) {
+                                Text(
+                                    text = "Author: ${plan.author}",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                            if (!plan.note.isNullOrBlank()) {
+                                Text(
+                                    text = "\"${plan.note}\"",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontStyle = FontStyle.Italic,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (!plan.author.isNullOrBlank() || !plan.note.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                            }
                             Text(
                                 text = "${plan.slots.size} track(s) in share code",
                                 style = MaterialTheme.typography.titleSmall
@@ -1359,7 +1631,7 @@ fun LibraryScreen(
                     if (plan.missingDownloadableCount > 0 && plan.matchedCount > 0) {
                         OutlinedButton(
                             onClick = {
-                                val targetName = pendingImportName.trim().ifEmpty { plan.playlistName }
+                                val targetName = editableImportName.trim().ifEmpty { plan.playlistName }
                                 pendingImportPlan = null
                                 playlistImporter.importExistingOnly(targetName, plan) { count ->
                                     scope.launch(Dispatchers.Main) {
@@ -1377,7 +1649,7 @@ fun LibraryScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        val targetName = pendingImportName.trim().ifEmpty { plan.playlistName }
+                        val targetName = editableImportName.trim().ifEmpty { plan.playlistName }
                         pendingImportPlan = null
                         playlistImporter.startImport(targetName, plan) { result ->
                             scope.launch(Dispatchers.Main) {

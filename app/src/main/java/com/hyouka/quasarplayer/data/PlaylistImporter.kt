@@ -59,7 +59,9 @@ class PlaylistImporter(
                 Playlist(
                     name = cleanName,
                     created = System.currentTimeMillis(),
-                    trackIds = matchedIds
+                    trackIds = matchedIds,
+                    author = plan.author,
+                    note = plan.note
                 )
             )
             _libraryVersion.value++
@@ -92,7 +94,9 @@ class PlaylistImporter(
                     Playlist(
                         name = cleanName,
                         created = System.currentTimeMillis(),
-                        trackIds = currentIds
+                        trackIds = currentIds,
+                        author = plan.author,
+                        note = plan.note
                     )
                 )
                 _libraryVersion.value++

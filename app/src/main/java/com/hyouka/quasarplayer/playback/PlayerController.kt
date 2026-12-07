@@ -3,13 +3,18 @@ package com.hyouka.quasarplayer.playback
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.os.Bundle
 import androidx.core.net.toUri
+import androidx.core.os.bundleOf
 import android.util.Log
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
@@ -25,6 +30,8 @@ import java.io.File
 
 data class PlayerState(
     val currentTrack: Track? = null,
+    val nextTrack: Track? = null,
+    val previousTrack: Track? = null,
     val isPlaying: Boolean = false,
     val currentPositionMs: Long = 0L,
     val durationMs: Long = 0L,
@@ -65,12 +72,18 @@ class PlayerController(
 
         override fun onRepeatModeChanged(repeatMode: Int) {
             _state.update { it.copy(repeatMode = repeatMode) }
+            updateStateFromController()
             scope.launch { settingsRepository.setLoopDefault(repeatMode) }
         }
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
             _state.update { it.copy(shuffleModeEnabled = shuffleModeEnabled) }
+            updateStateFromController()
             scope.launch { settingsRepository.setShuffleDefault(shuffleModeEnabled) }
+        }
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            updateStateFromController()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -106,6 +119,20 @@ class PlayerController(
         }, MoreExecutors.directExecutor())
     }
 
+    private fun resolveTrackForMediaItem(mediaItem: MediaItem?, fallbackDurationMs: Long = 0L): Track? {
+        if (mediaItem == null) return null
+        val id = mediaItem.mediaId
+        activeQueueTracks.find { it.id == id }?.let { return it }
+        libraryRepository.loadCachedIndex().find { it.id == id }?.let { return it }
+        return Track(
+            id = id,
+            uri = mediaItem.requestMetadata.mediaUri?.toString() ?: "",
+            title = mediaItem.mediaMetadata.title?.toString() ?: "Unknown Title",
+            artist = mediaItem.mediaMetadata.artist?.toString(),
+            durationMs = fallbackDurationMs
+        )
+    }
+
     private fun updateStateFromController() {
         val controller = mediaController ?: return
         val currentMediaItem = controller.currentMediaItem
@@ -118,24 +145,28 @@ class PlayerController(
             }
         }
 
-        val currentTrack = activeQueueTracks.find { it.id == currentMediaId }
-            ?: currentMediaId?.let { id ->
-                val cached = libraryRepository.loadCachedIndex()
-                cached.find { it.id == id }
-            }
-            ?: currentMediaItem?.let { item ->
-                Track(
-                    id = item.mediaId,
-                    uri = item.requestMetadata.mediaUri?.toString() ?: "",
-                    title = item.mediaMetadata.title?.toString() ?: "Unknown Title",
-                    artist = item.mediaMetadata.artist?.toString(),
-                    durationMs = controller.duration.coerceAtLeast(0L)
-                )
-            }
+        val currentTrack = resolveTrackForMediaItem(currentMediaItem, controller.duration.coerceAtLeast(0L))
+
+        val count = controller.mediaItemCount
+        val nextIdx = controller.nextMediaItemIndex
+        val prevIdx = controller.previousMediaItemIndex
+
+        val nextTrack = if (nextIdx != C.INDEX_UNSET && nextIdx in 0 until count) {
+            resolveTrackForMediaItem(controller.getMediaItemAt(nextIdx))
+        } else {
+            null
+        }
+        val previousTrack = if (prevIdx != C.INDEX_UNSET && prevIdx in 0 until count) {
+            resolveTrackForMediaItem(controller.getMediaItemAt(prevIdx))
+        } else {
+            null
+        }
 
         _state.update {
             it.copy(
                 currentTrack = currentTrack,
+                nextTrack = nextTrack,
+                previousTrack = previousTrack,
                 isPlaying = controller.isPlaying,
                 currentPositionMs = controller.currentPosition.coerceAtLeast(0L),
                 durationMs = controller.duration.coerceAtLeast(0L),
@@ -270,6 +301,58 @@ class PlayerController(
         } else {
             controller.seekTo(0L)
         }
+    }
+
+    fun skipToPreviousDirect() {
+        val controller = mediaController ?: return
+        if (controller.hasPreviousMediaItem()) {
+            controller.seekToPreviousMediaItem()
+        }
+    }
+
+    /**
+     * Queues [track] to play immediately next in the active playback queue without modifying
+     * any saved playlist or album. If already in the queue (including shuffled playlists),
+     * moves it to the next position; otherwise inserts it at the next position.
+     */
+    fun queueTrackNext(
+        track: Track,
+        onResult: ((handled: Boolean, moved: Boolean, alreadyPlaying: Boolean) -> Unit)? = null
+    ) {
+        val controller = mediaController
+        if (controller == null || controller.mediaItemCount == 0) {
+            onResult?.invoke(false, false, false)
+            return
+        }
+
+        if (activeQueueTracks.none { it.id == track.id }) {
+            activeQueueTracks = activeQueueTracks + track
+        }
+
+        val args = bundleOf(
+            PlaybackService.ARG_TRACK_ID to track.id,
+            PlaybackService.ARG_TRACK_URI to track.uri,
+            PlaybackService.ARG_TRACK_TITLE to track.title,
+            PlaybackService.ARG_TRACK_ARTIST to (track.artist ?: "Unknown Artist"),
+            PlaybackService.ARG_TRACK_ARTWORK_PATH to track.artworkPath
+        )
+
+        val command = SessionCommand(PlaybackService.COMMAND_QUEUE_NEXT, Bundle.EMPTY)
+        val future = controller.sendCustomCommand(command, args)
+        future.addListener({
+            try {
+                val res = future.get()
+                val extras = res.extras
+                val handled = extras.getBoolean(PlaybackService.RESULT_HANDLED, false)
+                val moved = extras.getBoolean(PlaybackService.RESULT_MOVED, false)
+                val alreadyPlaying = extras.getBoolean(PlaybackService.RESULT_ALREADY_PLAYING, false)
+                updateStateFromController()
+                onResult?.invoke(handled, moved, alreadyPlaying)
+            } catch (e: Exception) {
+                e.printStackTrace()
+                onResult?.invoke(false, false, false)
+            }
+        }, MoreExecutors.directExecutor())
     }
 
     fun toggleShuffle() {

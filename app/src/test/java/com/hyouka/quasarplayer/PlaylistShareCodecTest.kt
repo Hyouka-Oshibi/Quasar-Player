@@ -165,6 +165,53 @@ class PlaylistShareCodecTest {
     }
 
     @Test
+    fun encodeAndDecode_qpl2WithAuthorAndNote_andShareMessageRoundTrip() {
+        val tracks = listOf(
+            Track(
+                id = "a1",
+                uri = "file:///Music/QuasarPlayer/Song One [dQw4w9WgXcQ].opus",
+                title = "Song One",
+                artist = "Artist A",
+                durationMs = 212_000L
+            )
+        )
+
+        val encoded = PlaylistShareCodec.encode(
+            playlistName = "Night Drive",
+            tracks = tracks,
+            author = "Hyouka",
+            note = "Best with headphones"
+        )
+        assertTrue(encoded.code.startsWith("QPL2|"))
+
+        val shareMessage = PlaylistShareCodec.formatShareMessage(
+            playlistName = "Night Drive",
+            author = "Hyouka",
+            note = "Best with headphones",
+            code = encoded.code
+        )
+        val decoded = PlaylistShareCodec.decode(shareMessage)
+        assertNotNull(decoded)
+        assertEquals("Night Drive", decoded!!.name)
+        assertEquals("Hyouka", decoded.author)
+        assertEquals("Best with headphones", decoded.note)
+        assertEquals(1, decoded.items.size)
+
+        // Blank author & note should fall back to compact QPL1
+        val compact = PlaylistShareCodec.encode(
+            playlistName = "Night Drive",
+            tracks = tracks,
+            author = "   ",
+            note = ""
+        )
+        assertTrue(compact.code.startsWith("QPL1|"))
+        val decodedCompact = PlaylistShareCodec.decode(compact.code)
+        assertNotNull(decodedCompact)
+        assertNull(decodedCompact!!.author)
+        assertNull(decodedCompact.note)
+    }
+
+    @Test
     fun decode_invalidClipboardReturnsNull() {
         assertNull(PlaylistShareCodec.decode(null))
         assertNull(PlaylistShareCodec.decode(""))

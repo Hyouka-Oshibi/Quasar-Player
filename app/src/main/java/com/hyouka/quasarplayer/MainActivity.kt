@@ -349,6 +349,7 @@ private fun AppScaffold(
     val navController = rememberNavController()
     val coroutineScope = rememberCoroutineScope()
     val targetRoute by pendingRoute.collectAsState()
+    var pendingOpenPlaylistName by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(targetRoute) {
         targetRoute?.let { route ->
@@ -433,7 +434,9 @@ private fun AppScaffold(
                 LibraryScreen(
                     libraryRepository = libraryRepository,
                     playerController = playerController,
-                    playlistImporter = playlistImporter
+                    playlistImporter = playlistImporter,
+                    pendingOpenPlaylistName = pendingOpenPlaylistName,
+                    onPendingOpenPlaylistHandled = { pendingOpenPlaylistName = null }
                 )
             }
             composable(Destination.Search.route) {
@@ -448,7 +451,15 @@ private fun AppScaffold(
             composable(Destination.Playing.route) {
                 PlayingScreen(
                     playerController = playerController,
-                    settingsRepository = settingsRepository
+                    settingsRepository = settingsRepository,
+                    onOpenPlaylist = { playlistName ->
+                        pendingOpenPlaylistName = playlistName
+                        navController.navigate(Destination.Library.route) {
+                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
                 )
             }
             composable(Destination.Settings.route) {
