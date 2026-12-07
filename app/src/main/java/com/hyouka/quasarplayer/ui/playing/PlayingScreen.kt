@@ -54,6 +54,8 @@ fun PlayingScreen(
     val track = state.currentTrack
 
     var activePeek by remember { mutableStateOf<PeekDirection?>(null) }
+    var lastPeekDirection by remember { mutableStateOf(PeekDirection.NEXT) }
+    var lastPeekTrack by remember { mutableStateOf<Track?>(null) }
     var peekDragUpPx by remember { mutableFloatStateOf(0f) }
     var peekArmed by remember { mutableStateOf(false) }
 
@@ -200,6 +202,8 @@ fun PlayingScreen(
                     hasTrack = state.previousTrack != null,
                     onTap = { playerController.skipToPrevious() },
                     onHoldStart = {
+                        lastPeekDirection = PeekDirection.PREVIOUS
+                        lastPeekTrack = state.previousTrack
                         activePeek = PeekDirection.PREVIOUS
                         peekDragUpPx = 0f
                         peekArmed = false
@@ -238,6 +242,8 @@ fun PlayingScreen(
                     hasTrack = state.nextTrack != null,
                     onTap = { playerController.skipToNext() },
                     onHoldStart = {
+                        lastPeekDirection = PeekDirection.NEXT
+                        lastPeekTrack = state.nextTrack
                         activePeek = PeekDirection.NEXT
                         peekDragUpPx = 0f
                         peekArmed = false
@@ -286,8 +292,12 @@ fun PlayingScreen(
                 .padding(start = 16.dp, end = 16.dp, bottom = 106.dp)
                 .offset(y = -animatedLiftDp)
         ) {
-            val direction = activePeek ?: PeekDirection.NEXT
-            val peekTrack = if (direction == PeekDirection.NEXT) state.nextTrack else state.previousTrack
+            val direction = activePeek ?: lastPeekDirection
+            val peekTrack = if (activePeek != null) {
+                if (direction == PeekDirection.NEXT) state.nextTrack else state.previousTrack
+            } else {
+                lastPeekTrack
+            }
             TrackPeekPopupCard(
                 direction = direction,
                 track = peekTrack,
