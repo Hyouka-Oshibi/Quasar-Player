@@ -47,6 +47,7 @@ fun SettingsScreen(
     val sleepModeEndTimestamp by settingsRepository.sleepModeEndTimestampFlow.collectAsState(initial = 0L)
     val audioBalancingEnabled by settingsRepository.audioBalancingEnabledFlow.collectAsState(initial = true)
     val audioBalancingMode by settingsRepository.audioBalancingModeFlow.collectAsState(initial = AudioBalancingMode.BALANCED)
+    val ignoreAudioFocus by settingsRepository.ignoreAudioFocusFlow.collectAsState(initial = false)
 
     var sleepHoursInput by remember { mutableStateOf("") }
     var sleepMinutesInput by remember { mutableStateOf("") }
@@ -179,6 +180,34 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // Ignore Audio Focus Setting
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(text = "Ignore Audio Focus", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Keep playing music when other apps or videos play sound (e.g. social media feeds)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = ignoreAudioFocus,
+                        onCheckedChange = { enabled ->
+                            scope.launch { settingsRepository.setIgnoreAudioFocus(enabled) }
+                        }
+                    )
                 }
             }
         }

@@ -133,9 +133,6 @@ class Downloader(
                 addOption("--socket-timeout", "15")
                 addOption("--embed-metadata")
                 addOption("--embed-thumbnail")
-                if (streamInfo.webpageUrl.contains("youtube.com") || streamInfo.webpageUrl.contains("youtu.be")) {
-                    addOption("--extractor-args", "youtube:player_client=android")
-                }
             }
 
             YoutubeDL.getInstance().execute(ytdlReq) { progress, _, _ ->
@@ -193,7 +190,7 @@ class Downloader(
             }
 
             val ext = downloadedTempFile.extension.lowercase()
-            if (ext == "mp3" || ext == "m4a" || ext == "mp4" || ext == "opus") {
+            if (ext == "mp3" || ext == "m4a" || ext == "mp4") {
                 Id3TagWriter.embedId3Tags(
                     mp3File = downloadedTempFile,
                     title = streamInfo.title,

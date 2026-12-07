@@ -41,6 +41,7 @@ class SettingsRepository(private val context: Context) {
         val SLEEP_MODE_END_TIMESTAMP = longPreferencesKey("sleep_mode_end_timestamp")
         val AUDIO_BALANCING_ENABLED = booleanPreferencesKey("audio_balancing_enabled")
         val AUDIO_BALANCING_MODE = stringPreferencesKey("audio_balancing_mode")
+        val IGNORE_AUDIO_FOCUS = booleanPreferencesKey("ignore_audio_focus")
     }
 
     val themeFlow: Flow<AppTheme> = context.dataStore.data.map { prefs ->
@@ -81,6 +82,10 @@ class SettingsRepository(private val context: Context) {
 
     val audioBalancingModeFlow: Flow<AudioBalancingMode> = context.dataStore.data.map { prefs ->
         AudioBalancingMode.fromString(prefs[PreferencesKeys.AUDIO_BALANCING_MODE])
+    }
+
+    val ignoreAudioFocusFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[PreferencesKeys.IGNORE_AUDIO_FOCUS] ?: false
     }
 
     suspend fun setTheme(theme: AppTheme) {
@@ -134,6 +139,12 @@ class SettingsRepository(private val context: Context) {
     suspend fun setAudioBalancingMode(mode: AudioBalancingMode) {
         context.dataStore.edit { prefs ->
             prefs[PreferencesKeys.AUDIO_BALANCING_MODE] = mode.name
+        }
+    }
+
+    suspend fun setIgnoreAudioFocus(ignore: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[PreferencesKeys.IGNORE_AUDIO_FOCUS] = ignore
         }
     }
 }

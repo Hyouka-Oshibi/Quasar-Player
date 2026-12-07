@@ -412,9 +412,6 @@ class SourceExtractor(private val context: Context) {
             addOption("--skip-download")
             addOption("--no-warnings")
             addOption("--socket-timeout", "5")
-            if (source == SourceType.YOUTUBE) {
-                addOption("--extractor-args", "youtube:player_client=android")
-            }
         }
 
         val results = mutableListOf<SearchResult>()
@@ -487,9 +484,6 @@ class SourceExtractor(private val context: Context) {
             addOption("--dump-json")
             addOption("--no-warnings")
             addOption("--socket-timeout", "8")
-            if (result.source == SourceType.YOUTUBE) {
-                addOption("--extractor-args", "youtube:player_client=android")
-            }
         }
 
         try {

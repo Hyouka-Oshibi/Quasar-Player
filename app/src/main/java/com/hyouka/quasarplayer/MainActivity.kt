@@ -68,6 +68,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var downloader: Downloader
     private val pendingRoute = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
+    companion object {
+        const val ACTION_VIEW_PLAYING = "com.hyouka.quasarplayer.ACTION_VIEW_PLAYING"
+        const val EXTRA_TARGET_SCREEN = "target_screen"
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -77,6 +82,13 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: android.content.Intent?) {
         if (intent == null) return
         val action = intent.action
+        val targetScreen = intent.getStringExtra(EXTRA_TARGET_SCREEN)
+        if (action == ACTION_VIEW_PLAYING || targetScreen == "playing") {
+            intent.removeExtra(EXTRA_TARGET_SCREEN)
+            pendingRoute.value = Destination.Playing.route
+            return
+        }
+
         if (action == android.content.Intent.ACTION_VIEW) {
             val uris = mutableListOf<android.net.Uri>()
             intent.data?.let { uris.add(it) }
