@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Warning
@@ -55,6 +56,13 @@ fun SettingsScreen(
     var isUpdatingDownloader by remember { mutableStateOf(false) }
     var isScanning by remember { mutableStateOf(false) }
     var ytdlpVersion by remember { mutableStateOf("Checking...") }
+
+    val appVersion = remember(context) {
+        AppUpdateChecker.getInstalledVersion(context)
+    }
+    var isCheckingAppUpdate by remember { mutableStateOf(false) }
+    var updateStatusText by remember { mutableStateOf<String?>(null) }
+    var availableRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
 
     var currentTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -451,5 +459,77 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // App Version & GitHub Releases Update Checker
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(text = "Quasar Player", style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Current version: ${AppUpdateChecker.normalizeVersionDisplay(appVersion)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                updateStatusText?.let { status ->
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (availableRelease != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            isCheckingAppUpdate = true
+                            val result = AppUpdateChecker.checkLatestRelease(appVersion)
+                            isCheckingAppUpdate = false
+                            when (result) {
+                                is UpdateCheckResult.UpdateAvailable -> {
+                                    availableRelease = result.release
+                                    val latestDisp = AppUpdateChecker.normalizeVersionDisplay(result.release.tagName)
+                                    updateStatusText = "Update available: $latestDisp"
+                                }
+                                is UpdateCheckResult.UpToDate -> {
+                                    availableRelease = null
+                                    updateStatusText = "Up to date"
+                                    Toast.makeText(context, "You're on the latest version!", Toast.LENGTH_SHORT).show()
+                                }
+                                is UpdateCheckResult.Error -> {
+                                    updateStatusText = result.message
+                                    Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    },
+                    enabled = !isCheckingAppUpdate,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isCheckingAppUpdate) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Checking GitHub Releases...")
+                    } else {
+                        Icon(Icons.Default.NewReleases, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Check for App Updates")
+                    }
+                }
+            }
+        }
+    }
+
+    // App Update Available Dialog (in-app download + installer launch)
+    availableRelease?.let { release ->
+        AppUpdateDialog(
+            release = release,
+            currentVersion = appVersion,
+            onDismiss = { availableRelease = null }
+        )
     }
 }

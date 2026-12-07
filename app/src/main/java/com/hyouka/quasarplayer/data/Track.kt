@@ -8,5 +8,8 @@ data class Track(
     val durationMs: Long = 0L,
     val hasEmbeddedArt: Boolean = false,
     val artworkPath: String? = null,
-    val lastModified: Long = 0L
+    val lastModified: Long = 0L,
+    val sourceType: String? = null,
+    val sourceId: String? = null,
+    val sourceUrl: String? = null
 )

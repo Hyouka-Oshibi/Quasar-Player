@@ -1,6 +1,9 @@
 package com.hyouka.quasarplayer.ui.library
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,6 +39,9 @@ import org.burnoutcrew.reorderable.*
 import com.hyouka.quasarplayer.data.DeleteResult
 import com.hyouka.quasarplayer.data.LibraryRepository
 import com.hyouka.quasarplayer.data.Playlist
+import com.hyouka.quasarplayer.data.PlaylistImportPlan
+import com.hyouka.quasarplayer.data.PlaylistImporter
+import com.hyouka.quasarplayer.data.PlaylistShareCodec
 import com.hyouka.quasarplayer.data.Track
 import com.hyouka.quasarplayer.playback.PlayerController
 import com.hyouka.quasarplayer.ui.common.TrackArt
@@ -59,7 +65,8 @@ enum class SortMode {
 @Composable
 fun LibraryScreen(
     libraryRepository: LibraryRepository,
-    playerController: PlayerController
+    playerController: PlayerController,
+    playlistImporter: PlaylistImporter
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -101,11 +108,18 @@ fun LibraryScreen(
     var trackForActionSheet by remember { mutableStateOf<Track?>(null) }
     var trackToDelete by remember { mutableStateOf<Track?>(null) }
     var playlistForDetailSheet by remember { mutableStateOf<Playlist?>(null) }
+    var playlistForActionSheet by remember { mutableStateOf<Playlist?>(null) }
+    var playlistToRename by remember { mutableStateOf<Playlist?>(null) }
     var playlistToDelete by remember { mutableStateOf<Playlist?>(null) }
     var showRenameDialog by remember { mutableStateOf<Track?>(null) }
     var showAddToPlaylistDialog by remember { mutableStateOf<Track?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var pendingImportPlan by remember { mutableStateOf<PlaylistImportPlan?>(null) }
+    var pendingImportName by remember { mutableStateOf("") }
     var pendingConsentTracks by remember { mutableStateOf<List<Track>?>(null) }
+
+    val importProgress by playlistImporter.progress.collectAsState()
+    val importerLibraryVersion by playlistImporter.libraryVersion.collectAsState()
 
     val refreshLibrary: () -> Unit = {
         scope.launch(Dispatchers.IO) {
@@ -117,6 +131,41 @@ fun LibraryScreen(
                 tracks = loadedTracks
                 playlists = loadedPlaylists
             }
+        }
+    }
+
+    val copyPlaylistShareCode: (Playlist) -> Unit = { targetPlaylist ->
+        scope.launch(Dispatchers.IO) {
+            val orderedTracks = targetPlaylist.trackIds
+                .distinct()
+                .mapNotNull { id -> tracks.find { it.id == id } }
+            if (orderedTracks.isEmpty()) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Cannot share an empty playlist", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                val encoded = PlaylistShareCodec.encode(
+                    playlistName = targetPlaylist.name,
+                    tracks = orderedTracks,
+                    readPurl = { libraryRepository.readOpusPurl(it) }
+                )
+                withContext(Dispatchers.Main) {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Quasar Playlist", encoded.code))
+                    val msg = if (encoded.localOnlyCount > 0) {
+                        "Copied share code (${encoded.downloadableCount} online, ${encoded.localOnlyCount} local-only)"
+                    } else {
+                        "Copied share code (${encoded.totalCount} tracks, ${encoded.code.length} chars)"
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(importerLibraryVersion) {
+        if (importerLibraryVersion > 0L) {
+            refreshLibrary()
         }
     }
 
@@ -435,6 +484,29 @@ fun LibraryScreen(
             }
 
             LibraryTab.PLAYLISTS -> {
+                val pinnedCount = playlists.count { it.isPinned }
+                val playlistReorderState = rememberReorderableLazyListState(
+                    onMove = { from, to ->
+                        val currentPinnedCount = playlists.count { it.isPinned }
+                        if (from.index < currentPinnedCount && to.index < currentPinnedCount) {
+                            val updated = playlists.toMutableList().apply {
+                                add(to.index, removeAt(from.index))
+                            }
+                            playlists = updated
+                        }
+                    },
+                    canDragOver = { draggedOver, dragging ->
+                        val currentPinnedCount = playlists.count { it.isPinned }
+                        draggedOver.index < currentPinnedCount && dragging.index < currentPinnedCount
+                    },
+                    onDragEnd = { _, _ ->
+                        val orderedPinned = playlists.filter { it.isPinned }
+                        scope.launch(Dispatchers.IO) {
+                            libraryRepository.setPinnedPlaylistOrder(orderedPinned)
+                        }
+                    }
+                )
+
                 Column(modifier = Modifier.fillMaxSize()) {
                     OutlinedButton(
                         onClick = { showCreatePlaylistDialog = true },
@@ -447,40 +519,146 @@ fun LibraryScreen(
                         Text("Create Playlist")
                     }
 
+                    importProgress?.let { progress ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (progress.isFinished) "Imported '${progress.playlistName}'" else "Importing '${progress.playlistName}'",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            modifier = Modifier.basicMarquee()
+                                        )
+                                        Text(
+                                            text = progress.currentLabel,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            modifier = Modifier.basicMarquee()
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (progress.isFinished) {
+                                                playlistImporter.dismissProgress()
+                                            } else {
+                                                playlistImporter.cancelImport()
+                                                Toast.makeText(context, "Import cancelled", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = if (progress.isFinished) "Dismiss" else "Cancel Import"
+                                        )
+                                    }
+                                }
+                                if (!progress.isFinished && progress.totalToDownload > 0) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    val fraction = ((progress.downloadedCount + progress.failedCount).toFloat() / progress.totalToDownload.toFloat()).coerceIn(0f, 1f)
+                                    LinearProgressIndicator(
+                                        progress = { fraction },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (playlists.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("No playlists created yet")
                         }
                     } else {
-                        LazyColumn(modifier = Modifier.fillMaxSize()) {
-                            items(playlists) { playlist ->
-                                val playlistTracks = tracks.filter { playlist.trackIds.contains(it.id) }
-                                val totalDurationMs = playlistTracks.sumOf { it.durationMs }
-                                val durationText = formatPlaylistDuration(totalDurationMs)
-                                val subtitleText = if (playlistTracks.isEmpty()) "0 tracks" else "${playlistTracks.size} tracks • $durationText"
+                        LazyColumn(
+                            state = playlistReorderState.listState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .reorderable(playlistReorderState)
+                        ) {
+                            itemsIndexed(playlists, key = { _, item -> "${item.name.lowercase()}_${item.uri.orEmpty()}" }) { index, playlist ->
+                                ReorderableItem(playlistReorderState, key = "${playlist.name.lowercase()}_${playlist.uri.orEmpty()}") { isDragging ->
+                                    val elevation by animateDpAsState(if (isDragging) 8.dp else 0.dp)
+                                    val playlistTracks = tracks.filter { playlist.trackIds.contains(it.id) }
+                                    val totalDurationMs = playlistTracks.sumOf { it.durationMs }
+                                    val durationText = formatPlaylistDuration(totalDurationMs)
+                                    val subtitleText = if (playlistTracks.isEmpty()) "0 tracks" else "${playlistTracks.size} tracks • $durationText"
 
-                                ListItem(
-                                    headlineContent = { Text(playlist.name) },
-                                    supportingContent = { Text(subtitleText) },
-                                    leadingContent = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
-                                    trailingContent = {
-                                        IconButton(onClick = {
-                                            playlistToDelete = playlist
-                                        }) {
+                                    ListItem(
+                                        headlineContent = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    text = playlist.name,
+                                                    maxLines = 1,
+                                                    modifier = Modifier
+                                                        .weight(1f, fill = false)
+                                                        .basicMarquee()
+                                                )
+                                                if (playlist.isPinned) {
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Icon(
+                                                        imageVector = Icons.Default.PushPin,
+                                                        contentDescription = "Pinned",
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        supportingContent = { Text(subtitleText) },
+                                        leadingContent = {
                                             Icon(
-                                                Icons.Default.Delete,
-                                                contentDescription = "Delete Playlist",
-                                                tint = MaterialTheme.colorScheme.error
+                                                Icons.AutoMirrored.Filled.QueueMusic,
+                                                contentDescription = null,
+                                                tint = if (playlist.isPinned) MaterialTheme.colorScheme.primary else LocalContentColor.current
                                             )
-                                        }
-                                    },
-                                    modifier = Modifier.combinedClickable(
-                                        onClick = {
-                                            playlistForDetailSheet = playlist
-                                        }
+                                        },
+                                        trailingContent = {
+                                            if (playlist.isPinned) {
+                                                Icon(
+                                                    Icons.Default.DragHandle,
+                                                    contentDescription = "Reorder Pinned Playlist",
+                                                    modifier = Modifier
+                                                        .detectReorder(playlistReorderState)
+                                                        .padding(8.dp)
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .shadow(elevation)
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .combinedClickable(
+                                                onClick = {
+                                                    playlistForDetailSheet = playlist
+                                                },
+                                                onLongClick = {
+                                                    playlistForActionSheet = playlist
+                                                }
+                                            )
                                     )
-                                )
-                                HorizontalDivider()
+                                    if (playlist.isPinned && index == pinnedCount - 1 && pinnedCount < playlists.size) {
+                                        HorizontalDivider(
+                                            thickness = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                        )
+                                    } else {
+                                        HorizontalDivider()
+                                    }
+                                }
                             }
                         }
                     }
@@ -495,6 +673,9 @@ fun LibraryScreen(
         var playlistTracks by remember(activePlaylist.name, activePlaylist.uri) {
             mutableStateOf(activePlaylist.trackIds.distinct().mapNotNull { id -> tracks.find { it.id == id } })
         }
+        var hasModifiedTracks by remember(activePlaylist.name, activePlaylist.uri) {
+            mutableStateOf(false)
+        }
         val totalDurationMs = playlistTracks.sumOf { it.durationMs }
         val durationText = formatPlaylistDuration(totalDurationMs)
         val subtitleText = if (playlistTracks.isEmpty()) "0 tracks" else "${playlistTracks.size} tracks • $durationText"
@@ -506,16 +687,19 @@ fun LibraryScreen(
             playlistTracks = updated
             activePlaylist.trackIds.clear()
             activePlaylist.trackIds.addAll(updated.map { it.id }.distinct())
+            hasModifiedTracks = true
         })
 
         val saveAndDismiss = {
-            scope.launch(Dispatchers.IO) {
-                activePlaylist.trackIds.clear()
-                activePlaylist.trackIds.addAll(playlistTracks.map { it.id }.distinct())
-                libraryRepository.savePlaylist(activePlaylist)
-                val loadedPlaylists = libraryRepository.listPlaylists()
-                withContext(Dispatchers.Main) {
-                    playlists = loadedPlaylists
+            if (hasModifiedTracks) {
+                scope.launch(Dispatchers.IO) {
+                    activePlaylist.trackIds.clear()
+                    activePlaylist.trackIds.addAll(playlistTracks.map { it.id }.distinct())
+                    libraryRepository.savePlaylist(activePlaylist)
+                    val loadedPlaylists = libraryRepository.listPlaylists()
+                    withContext(Dispatchers.Main) {
+                        playlists = loadedPlaylists
+                    }
                 }
             }
             playlistForDetailSheet = null
@@ -547,20 +731,29 @@ fun LibraryScreen(
                         )
                     }
 
-                    Button(
-                        onClick = {
-                            if (playlistTracks.isNotEmpty()) {
-                                playerController.playTrackList(playlistTracks, 0, playlistName = activePlaylist.name)
-                                saveAndDismiss()
-                            } else {
-                                Toast.makeText(context, "Playlist is empty", Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        enabled = playlistTracks.isNotEmpty()
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { copyPlaylistShareCode(activePlaylist) },
+                            enabled = playlistTracks.isNotEmpty()
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = "Share Playlist")
+                        }
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Play All")
+                        Button(
+                            onClick = {
+                                if (playlistTracks.isNotEmpty()) {
+                                    playerController.playTrackList(playlistTracks, 0, playlistName = activePlaylist.name)
+                                    saveAndDismiss()
+                                } else {
+                                    Toast.makeText(context, "Playlist is empty", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            enabled = playlistTracks.isNotEmpty()
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Play All")
+                        }
                     }
                 }
 
@@ -614,6 +807,7 @@ fun LibraryScreen(
                                                     playlistTracks = updated
                                                     activePlaylist.trackIds.clear()
                                                     activePlaylist.trackIds.addAll(updated.map { it.id }.distinct())
+                                                    hasModifiedTracks = true
                                                     scope.launch(Dispatchers.IO) {
                                                         libraryRepository.savePlaylist(activePlaylist)
                                                         val loadedPlaylists = libraryRepository.listPlaylists()
@@ -654,6 +848,150 @@ fun LibraryScreen(
                 }
             }
         }
+    }
+
+    // Playlist Long-Press Action Sheet
+    playlistForActionSheet?.let { targetPlaylist ->
+        val pTracks = tracks.filter { targetPlaylist.trackIds.contains(it.id) }
+        val pSubtitle = if (pTracks.isEmpty()) "0 tracks" else "${pTracks.size} tracks • ${formatPlaylistDuration(pTracks.sumOf { it.durationMs })}"
+
+        ModalBottomSheet(onDismissRequest = { playlistForActionSheet = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp)
+            ) {
+                Text(
+                    text = targetPlaylist.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.basicMarquee()
+                )
+                Text(
+                    text = pSubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Pin / Unpin Playlist
+                ListItem(
+                    headlineContent = { Text(if (targetPlaylist.isPinned) "Unpin Playlist" else "Pin to Top") },
+                    leadingContent = { Icon(Icons.Default.PushPin, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                    modifier = Modifier.combinedClickable(
+                        onClick = {
+                            val nextPinned = !targetPlaylist.isPinned
+                            playlistForActionSheet = null
+                            scope.launch(Dispatchers.IO) {
+                                libraryRepository.setPlaylistPinned(targetPlaylist, nextPinned)
+                                val loadedPlaylists = libraryRepository.listPlaylists()
+                                withContext(Dispatchers.Main) {
+                                    playlists = loadedPlaylists
+                                    Toast.makeText(
+                                        context,
+                                        if (nextPinned) "Pinned '${targetPlaylist.name}' to top" else "Unpinned '${targetPlaylist.name}'",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
+                    )
+                )
+
+                // Rename Playlist
+                ListItem(
+                    headlineContent = { Text("Rename Playlist") },
+                    leadingContent = { Icon(Icons.Default.Edit, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                    modifier = Modifier.combinedClickable(
+                        onClick = {
+                            playlistToRename = targetPlaylist
+                            playlistForActionSheet = null
+                        }
+                    )
+                )
+
+                // Copy Share Code
+                ListItem(
+                    headlineContent = { Text("Copy Share Code") },
+                    leadingContent = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                    colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                    modifier = Modifier.combinedClickable(
+                        onClick = {
+                            playlistForActionSheet = null
+                            copyPlaylistShareCode(targetPlaylist)
+                        }
+                    )
+                )
+
+                // Delete Playlist
+                ListItem(
+                    headlineContent = {
+                        Text("Delete Playlist", color = MaterialTheme.colorScheme.error)
+                    },
+                    leadingContent = {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
+                    modifier = Modifier.combinedClickable(
+                        onClick = {
+                            playlistToDelete = targetPlaylist
+                            playlistForActionSheet = null
+                        }
+                    )
+                )
+            }
+        }
+    }
+
+    // Rename Playlist Dialog
+    playlistToRename?.let { targetPlaylist ->
+        var newPlaylistName by remember(targetPlaylist.name, targetPlaylist.uri) { mutableStateOf(targetPlaylist.name) }
+        AlertDialog(
+            onDismissRequest = { playlistToRename = null },
+            title = { Text("Rename Playlist") },
+            text = {
+                OutlinedTextField(
+                    value = newPlaylistName,
+                    onValueChange = { newPlaylistName = it },
+                    label = { Text("Playlist Name") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleanName = newPlaylistName.trim().removeSuffix(".m3u").trim()
+                        if (cleanName.isNotBlank()) {
+                            playlistToRename = null
+                            scope.launch(Dispatchers.IO) {
+                                val renamed = libraryRepository.renamePlaylist(targetPlaylist, cleanName)
+                                val loadedPlaylists = libraryRepository.listPlaylists()
+                                withContext(Dispatchers.Main) {
+                                    playlists = loadedPlaylists
+                                    if (renamed) {
+                                        Toast.makeText(context, "Renamed to '$cleanName'", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "A playlist named '$cleanName' already exists", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { playlistToRename = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     // Single Track Long-Press Action Sheet
@@ -868,16 +1206,81 @@ fun LibraryScreen(
     // Create Playlist Dialog
     if (showCreatePlaylistDialog) {
         var playlistName by remember { mutableStateOf("") }
+        var clipboardError by remember { mutableStateOf<String?>(null) }
+
         AlertDialog(
             onDismissRequest = { showCreatePlaylistDialog = false },
             title = { Text("Create Playlist") },
             text = {
-                OutlinedTextField(
-                    value = playlistName,
-                    onValueChange = { playlistName = it },
-                    label = { Text("Playlist Name") },
-                    singleLine = true
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = playlistName,
+                        onValueChange = {
+                            playlistName = it
+                            clipboardError = null
+                        },
+                        label = { Text("Playlist Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        HorizontalDivider(modifier = Modifier.weight(1f))
+                        Text(
+                            text = "or",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                        HorizontalDivider(modifier = Modifier.weight(1f))
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clipText = clipboard.primaryClip
+                                ?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)
+                                ?.coerceToText(context)
+                                ?.toString()
+                            val decoded = PlaylistShareCodec.decode(clipText)
+                            if (decoded == null) {
+                                clipboardError = "No valid Quasar playlist code found in clipboard"
+                            } else {
+                                showCreatePlaylistDialog = false
+                                scope.launch(Dispatchers.IO) {
+                                    val currentTracks = libraryRepository.loadCachedIndex().ifEmpty { tracks }
+                                    val plan = PlaylistShareCodec.buildImportPlan(
+                                        shared = decoded,
+                                        libraryTracks = currentTracks,
+                                        readPurl = { libraryRepository.readOpusPurl(it) }
+                                    )
+                                    val suggestedName = libraryRepository.generateUniquePlaylistName(decoded.name, playlists)
+                                    withContext(Dispatchers.Main) {
+                                        pendingImportName = suggestedName
+                                        pendingImportPlan = plan
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Import from Clipboard")
+                    }
+
+                    clipboardError?.let { err ->
+                        Text(
+                            text = err,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(
@@ -899,6 +1302,110 @@ fun LibraryScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showCreatePlaylistDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Import Playlist Preview Dialog
+    pendingImportPlan?.let { plan ->
+        AlertDialog(
+            onDismissRequest = { pendingImportPlan = null },
+            title = { Text("Import Playlist") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = pendingImportName,
+                        onValueChange = { pendingImportName = it },
+                        label = { Text("Playlist Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "${plan.slots.size} track(s) in share code",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = "• ${plan.matchedCount} already in your library (will skip download)",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            if (plan.missingDownloadableCount > 0) {
+                                Text(
+                                    text = "• ${plan.missingDownloadableCount} missing (will download automatically)",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            if (plan.localOnlyCount > 0) {
+                                Text(
+                                    text = "• ${plan.localOnlyCount} local-only (unavailable without audio files)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    if (plan.missingDownloadableCount > 0 && plan.matchedCount > 0) {
+                        OutlinedButton(
+                            onClick = {
+                                val targetName = pendingImportName.trim().ifEmpty { plan.playlistName }
+                                pendingImportPlan = null
+                                playlistImporter.importExistingOnly(targetName, plan) { count ->
+                                    scope.launch(Dispatchers.Main) {
+                                        Toast.makeText(context, "Imported '$targetName' ($count existing tracks)", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Import Existing Only (${plan.matchedCount})")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val targetName = pendingImportName.trim().ifEmpty { plan.playlistName }
+                        pendingImportPlan = null
+                        playlistImporter.startImport(targetName, plan) { result ->
+                            scope.launch(Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    "Imported '${result.playlistName}' (${result.matchedCount + result.downloadedCount} tracks)",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                        if (plan.missingDownloadableCount > 0) {
+                            Toast.makeText(
+                                context,
+                                "Importing '$targetName' (${plan.missingDownloadableCount} downloading)...",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    enabled = plan.matchedCount > 0 || plan.missingDownloadableCount > 0
+                ) {
+                    Text(
+                        if (plan.missingDownloadableCount > 0) "Import & Download (${plan.missingDownloadableCount})"
+                        else "Import"
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImportPlan = null }) {
                     Text("Cancel")
                 }
             }

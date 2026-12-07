@@ -123,6 +123,8 @@ class SourceExtractor(private val context: Context) {
             var author = "SoundCloud"
             var thumb: String? = null
             var duration = 0L
+            var resolvedId: String? = null
+            var resolvedPermalink: String = trimmed
 
             try {
                 var finalUrl = trimmed.replace("m.soundcloud.com", "soundcloud.com")
@@ -132,6 +134,7 @@ class SourceExtractor(private val context: Context) {
                         finalUrl = redirectRes.request.url.toString().replace("m.soundcloud.com", "soundcloud.com")
                     }
                 }
+                resolvedPermalink = finalUrl
 
                 val clientId = getSoundCloudClientId(client)
                 if (clientId != null) {
@@ -150,11 +153,13 @@ class SourceExtractor(private val context: Context) {
                             if (body != null) {
                                 val map = moshi.adapter(Map::class.java).fromJson(body) as? Map<*, *>
                                 if (map != null) {
+                                    resolvedId = (map["id"] as? Number)?.toLong()?.toString() ?: map["id"]?.toString()
                                     title = map["title"]?.toString() ?: title
                                     val user = map["user"] as? Map<*, *>
                                     author = user?.get("username")?.toString() ?: author
                                     thumb = map["artwork_url"]?.toString()?.replace("-large", "-t500x500") ?: thumb
                                     duration = (map["duration"] as? Number)?.toLong() ?: 0L
+                                    resolvedPermalink = map["permalink_url"]?.toString() ?: resolvedPermalink
                                 }
                             }
                         }
@@ -162,7 +167,7 @@ class SourceExtractor(private val context: Context) {
                 }
             } catch (e: Exception) {}
 
-            val cleanId = trimmed.hashCode().toString()
+            val cleanId = resolvedId ?: trimmed.hashCode().toString()
             return@withContext SearchResult(
                 id = cleanId,
                 title = MetadataCleaner.cleanTitle(title),
@@ -170,7 +175,7 @@ class SourceExtractor(private val context: Context) {
                 durationMs = duration,
                 thumbnailUrl = thumb,
                 source = SourceType.SOUNDCLOUD,
-                webpageUrl = trimmed
+                webpageUrl = resolvedPermalink
             )
         }
 
@@ -331,7 +336,7 @@ class SourceExtractor(private val context: Context) {
             for (item in collection) {
                 val track = item as? Map<*, *> ?: continue
                 try {
-                    val id = track["id"]?.toString() ?: continue
+                    val id = (track["id"] as? Number)?.toLong()?.toString() ?: track["id"]?.toString() ?: continue
                     val title = track["title"]?.toString() ?: "Unknown Title"
                     val user = track["user"] as? Map<*, *>
                     val artist = user?.get("username")?.toString() ?: "Unknown Artist"
@@ -357,6 +362,52 @@ class SourceExtractor(private val context: Context) {
         }
         return@withContext results
     }
+
+    suspend fun resolveYouTubeTrackById(videoId: String): SearchResult? = withContext(Dispatchers.IO) {
+        parseDirectUrl("https://www.youtube.com/watch?v=$videoId")
+    }
+
+    suspend fun resolveSoundCloudTrackById(trackId: String): SearchResult? = withContext(Dispatchers.IO) {
+        val cleanId = trackId.trim()
+        if (cleanId.isEmpty()) return@withContext null
+        val client = okhttp3.OkHttpClient()
+        try {
+            val clientId = getSoundCloudClientId(client) ?: return@withContext null
+            val url = okhttp3.HttpUrl.Builder()
+                .scheme("https")
+                .host("api-v2.soundcloud.com")
+                .addPathSegment("tracks")
+                .addPathSegment(cleanId)
+                .addQueryParameter("client_id", clientId)
+                .build()
+            val req = okhttp3.Request.Builder().url(url).build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@withContext null
+                val body = res.body?.string() ?: return@withContext null
+                val map = moshi.adapter(Map::class.java).fromJson(body) as? Map<*, *> ?: return@withContext null
+                val id = (map["id"] as? Number)?.toLong()?.toString() ?: cleanId
+                val title = map["title"]?.toString() ?: "SoundCloud Track"
+                val user = map["user"] as? Map<*, *>
+                val artist = user?.get("username")?.toString() ?: "SoundCloud"
+                val durationMs = (map["duration"] as? Number)?.toLong() ?: 0L
+                val artworkUrl = map["artwork_url"]?.toString()?.replace("-large", "-t500x500")
+                val permalink = map["permalink_url"]?.toString() ?: return@withContext null
+                return@withContext SearchResult(
+                    id = id,
+                    title = MetadataCleaner.cleanTitle(title),
+                    uploader = MetadataCleaner.cleanChannelName(artist),
+                    durationMs = durationMs,
+                    thumbnailUrl = artworkUrl,
+                    source = SourceType.SOUNDCLOUD,
+                    webpageUrl = permalink
+                )
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
     suspend fun search(query: String, source: SourceType): List<SearchResult> = withContext(Dispatchers.IO) {
         val trimmedQuery = query.trim()
         if (trimmedQuery.isEmpty()) return@withContext emptyList()

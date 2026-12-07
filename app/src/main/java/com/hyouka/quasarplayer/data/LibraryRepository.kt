@@ -142,7 +142,10 @@ class LibraryRepository(private val context: Context, private val settingsReposi
                             durationMs = cached?.durationMs ?: 0L,
                             hasEmbeddedArt = cached?.hasEmbeddedArt ?: false,
                             artworkPath = cached?.artworkPath,
-                            lastModified = file.lastModified()
+                            lastModified = file.lastModified(),
+                            sourceType = cached?.sourceType,
+                            sourceId = cached?.sourceId,
+                            sourceUrl = cached?.sourceUrl
                         )
                     }
                 }
@@ -218,13 +221,17 @@ class LibraryRepository(private val context: Context, private val settingsReposi
                             scannedTracksMap[trackId] = Track(
                                 id = trackId, uri = fileUri, title = finalTitle, artist = finalArtist,
                                 durationMs = finalDuration, hasEmbeddedArt = cached?.hasEmbeddedArt ?: false,
-                                artworkPath = cached?.artworkPath, lastModified = cursor.getLong(modifiedCol)
+                                artworkPath = cached?.artworkPath, lastModified = cursor.getLong(modifiedCol),
+                                sourceType = cached?.sourceType, sourceId = cached?.sourceId, sourceUrl = cached?.sourceUrl
                             )
                         } else {
                             val existing = scannedTracksMap[trackId]!!
                             scannedTracksMap[trackId] = existing.copy(
                                 title = finalTitle, artist = finalArtist,
-                                durationMs = if (existing.durationMs > 0) existing.durationMs else finalDuration
+                                durationMs = if (existing.durationMs > 0) existing.durationMs else finalDuration,
+                                sourceType = existing.sourceType ?: cached?.sourceType,
+                                sourceId = existing.sourceId ?: cached?.sourceId,
+                                sourceUrl = existing.sourceUrl ?: cached?.sourceUrl
                             )
                         }
                     }
@@ -595,11 +602,81 @@ class LibraryRepository(private val context: Context, private val settingsReposi
             null
         }
     }
+    private val stringListAdapter
+        get() = moshi.adapter<List<String>>(
+            Types.newParameterizedType(List::class.java, String::class.java)
+        )
+
+    fun sanitizePlaylistName(rawName: String): String {
+        val cleanName = rawName.removeSuffix(".m3u").trim()
+        return cleanName.replace(Regex("[\\\\/:*?\"<>|\\x00]"), "_").trim().ifEmpty { "Playlist" }
+    }
+
+    private fun normalizePlaylistKey(name: String): String {
+        return sanitizePlaylistName(name).lowercase()
+    }
+
+    fun getPinnedPlaylistKeys(): List<String> {
+        val raw = prefs.getString("pinned_playlists_order", null) ?: return emptyList()
+        return try {
+            stringListAdapter.fromJson(raw)?.map { it.lowercase() }?.distinct() ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun savePinnedPlaylistKeys(keys: List<String>) {
+        val cleaned = keys.map { it.lowercase() }.distinct()
+        prefs.edit { putString("pinned_playlists_order", stringListAdapter.toJson(cleaned)) }
+    }
+
+    fun setPlaylistPinned(playlist: Playlist, pinned: Boolean) {
+        val key = normalizePlaylistKey(playlist.name)
+        val current = getPinnedPlaylistKeys().toMutableList()
+        current.removeAll { it == key }
+        if (pinned) {
+            current.add(0, key)
+        }
+        savePinnedPlaylistKeys(current)
+    }
+
+    fun setPinnedPlaylistOrder(orderedPinnedPlaylists: List<Playlist>) {
+        val keys = orderedPinnedPlaylists.map { normalizePlaylistKey(it.name) }.distinct()
+        savePinnedPlaylistKeys(keys)
+    }
+
+    fun readOpusPurl(track: Track): String? {
+        val lowerUri = track.uri.lowercase()
+        if (!lowerUri.contains(".opus") && !lowerUri.contains(".ogg") && !lowerUri.contains(".oga")) {
+            return null
+        }
+        return try {
+            openPlaylistInputStream(track.uri.toUri())?.use { stream ->
+                PlaylistShareCodec.extractPurlFromOpusStream(stream)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun generateUniquePlaylistName(baseName: String, existingPlaylists: List<Playlist> = listPlaylists()): String {
+        val sanitizedBase = sanitizePlaylistName(baseName)
+        val existingKeys = existingPlaylists.map { normalizePlaylistKey(it.name) }.toSet()
+        if (sanitizedBase.lowercase() !in existingKeys) return sanitizedBase
+        var suffix = 2
+        while ("$sanitizedBase ($suffix)".lowercase() in existingKeys) {
+            suffix++
+        }
+        return "$sanitizedBase ($suffix)"
+    }
+
     fun listPlaylists(): List<Playlist> {
         val pDir = getPlaylistDirDocument() ?: return emptyList()
         val files = pDir.listFiles().filter { it.name?.endsWith(".m3u") == true }
-        
-        return files.mapNotNull { file ->
+        val pinnedKeys = getPinnedPlaylistKeys()
+        val pinnedIndexMap = pinnedKeys.withIndex().associate { it.value to it.index }
+
+        val parsed = files.mapNotNull { file ->
             try {
                 val curName = file.name ?: ""
                 val actualFile = if (curName.endsWith(".m3u.m3u")) {
@@ -615,7 +692,7 @@ class LibraryRepository(private val context: Context, private val settingsReposi
                     val reader = BufferedReader(InputStreamReader(stream))
                     val lines = reader.readLines()
                     if (lines.size >= 2) {
-                        val name = lines[0].removeSuffix(".m3u").trim()
+                        val name = lines[0].removeSuffix(".m3u").trim().ifEmpty { "Playlist" }
                         val rawTrackIds = if (lines.size > 2) lines.subList(2, lines.size) else emptyList()
                         val trackIds = rawTrackIds
                             .map { it.trim() }
@@ -623,33 +700,155 @@ class LibraryRepository(private val context: Context, private val settingsReposi
                             .distinct()
                             .toMutableList()
                         Playlist(
-                            name = name.ifEmpty { "Playlist" },
+                            name = name,
                             created = actualFile.lastModified(),
                             trackIds = trackIds,
-                            uri = actualFile.uri.toString()
+                            uri = actualFile.uri.toString(),
+                            isPinned = pinnedIndexMap.containsKey(normalizePlaylistKey(name))
                         )
                     } else if (lines.size == 1) {
-                        val name = lines[0].removeSuffix(".m3u").trim()
+                        val name = lines[0].removeSuffix(".m3u").trim().ifEmpty { "Playlist" }
                         Playlist(
-                            name = name.ifEmpty { "Playlist" },
+                            name = name,
                             created = actualFile.lastModified(),
                             trackIds = mutableListOf(),
-                            uri = actualFile.uri.toString()
+                            uri = actualFile.uri.toString(),
+                            isPinned = pinnedIndexMap.containsKey(normalizePlaylistKey(name))
                         )
                     } else run {
-                        val fallbackName = (actualFile.name ?: "Playlist").removeSuffix(".m3u").removeSuffix(".m3u").trim()
+                        val fallbackName = (actualFile.name ?: "Playlist").removeSuffix(".m3u").removeSuffix(".m3u").trim().ifEmpty { "Playlist" }
                         Playlist(
-                            name = fallbackName.ifEmpty { "Playlist" },
+                            name = fallbackName,
                             created = actualFile.lastModified(),
                             trackIds = mutableListOf(),
-                            uri = actualFile.uri.toString()
+                            uri = actualFile.uri.toString(),
+                            isPinned = pinnedIndexMap.containsKey(normalizePlaylistKey(fallbackName))
                         )
                     }
                 }
             } catch (_: Exception) {
                 null
             }
-        }.sortedByDescending { it.created }
+        }
+
+        val pinned = parsed
+            .filter { it.isPinned }
+            .sortedBy { pinnedIndexMap[normalizePlaylistKey(it.name)] ?: Int.MAX_VALUE }
+        val unpinned = parsed
+            .filterNot { it.isPinned }
+            .sortedByDescending { it.created }
+
+        return pinned + unpinned
+    }
+
+    fun renamePlaylist(playlist: Playlist, newName: String): Boolean {
+        val sanitizedNew = sanitizePlaylistName(newName)
+        val oldKey = normalizePlaylistKey(playlist.name)
+        val newKey = sanitizedNew.lowercase()
+        if (sanitizedNew.isBlank()) return false
+
+        // Prevent overwriting a different playlist with the same name
+        val existing = listPlaylists()
+        val conflict = existing.any {
+            normalizePlaylistKey(it.name) == newKey &&
+                (it.uri != playlist.uri && normalizePlaylistKey(it.name) != oldKey)
+        }
+        if (conflict) return false
+
+        val pDir = getPlaylistDirDocument() ?: return false
+        val targetFileName = "$sanitizedNew.m3u"
+        var renamedDoc: DocumentFile? = null
+
+        val oldSanitized = sanitizePlaylistName(playlist.name)
+
+        if (!currentMusicFolder.startsWith("content://")) {
+            val pDirFile = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+                "QuasarPlayer/playlists"
+            ).apply { mkdirs() }
+            val oldFile = when {
+                !playlist.uri.isNullOrEmpty() && (playlist.uri.startsWith("file://") || playlist.uri.startsWith("/")) -> {
+                    File(playlist.uri.toUri().path ?: playlist.uri)
+                }
+                else -> File(pDirFile, "$oldSanitized.m3u")
+            }
+            val newFile = File(pDirFile, targetFileName)
+            if (oldFile.exists() && !oldFile.absolutePath.equals(newFile.absolutePath, ignoreCase = true)) {
+                if (oldFile.renameTo(newFile)) {
+                    renamedDoc = DocumentFile.fromFile(newFile)
+                } else {
+                    if (!newFile.exists()) newFile.createNewFile()
+                    renamedDoc = DocumentFile.fromFile(newFile)
+                    oldFile.delete()
+                }
+            } else {
+                if (oldFile.exists() && oldFile.absolutePath != newFile.absolutePath) {
+                    oldFile.renameTo(newFile)
+                }
+                if (!newFile.exists()) newFile.createNewFile()
+                renamedDoc = DocumentFile.fromFile(newFile)
+            }
+        } else {
+            var oldDoc: DocumentFile? = null
+            if (!playlist.uri.isNullOrEmpty()) {
+                val uri = playlist.uri.toUri()
+                if (uri.scheme == "content") {
+                    val doc = DocumentFile.fromSingleUri(context, uri)
+                    if (doc != null && doc.exists()) oldDoc = doc
+                }
+            }
+            if (oldDoc == null) {
+                oldDoc = pDir.findFile("$oldSanitized.m3u") ?: pDir.findFile("$oldSanitized.m3u.m3u")
+            }
+
+            if (oldDoc != null && oldKey != newKey) {
+                if (oldDoc.renameTo(targetFileName)) {
+                    renamedDoc = pDir.findFile(targetFileName) ?: oldDoc
+                    if (renamedDoc.name?.endsWith(".m3u.m3u") == true) {
+                        if (renamedDoc.renameTo(targetFileName)) {
+                            renamedDoc = pDir.findFile(targetFileName) ?: renamedDoc
+                        }
+                    }
+                } else {
+                    // Fallback: create new file and delete old one
+                    val created = pDir.createFile("audio/x-mpegurl", sanitizedNew)
+                    renamedDoc = if (created != null && created.name?.endsWith(".m3u.m3u") == true) {
+                        if (created.renameTo(targetFileName)) pDir.findFile(targetFileName) ?: created else created
+                    } else created
+                    if (renamedDoc != null) {
+                        oldDoc.delete()
+                    }
+                }
+            } else {
+                renamedDoc = oldDoc
+            }
+        }
+
+        val updatedPlaylist = playlist.copy(
+            name = sanitizedNew,
+            uri = renamedDoc?.uri?.toString() ?: playlist.uri
+        )
+        savePlaylist(updatedPlaylist)
+
+        // Preserve original file mtime on regular files so unpinned playlist order doesn't jump
+        if (!currentMusicFolder.startsWith("content://") && playlist.created > 0L) {
+            val newFile = File(
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "QuasarPlayer/playlists"),
+                targetFileName
+            )
+            if (newFile.exists()) {
+                try { newFile.setLastModified(playlist.created) } catch (_: Exception) {}
+            }
+        }
+
+        // Preserve pinned position if pinned
+        val pinnedKeys = getPinnedPlaylistKeys().toMutableList()
+        val idx = pinnedKeys.indexOf(oldKey)
+        if (idx != -1) {
+            pinnedKeys[idx] = newKey
+            savePinnedPlaylistKeys(pinnedKeys)
+        }
+        return true
     }
 
     fun addTrackToPlaylist(playlist: Playlist, trackId: String): Boolean {
@@ -777,6 +976,12 @@ class LibraryRepository(private val context: Context, private val settingsReposi
     }
 
     fun deletePlaylist(name: String) {
+        val key = normalizePlaylistKey(name)
+        val pinnedKeys = getPinnedPlaylistKeys().toMutableList()
+        if (pinnedKeys.removeAll { it == key }) {
+            savePinnedPlaylistKeys(pinnedKeys)
+        }
+
         val cleanName = name.removeSuffix(".m3u").trim()
         val sanitizedName = cleanName.replace(Regex("[\\\\/:*?\"<>|\\x00]"), "_").trim()
         val pDir = getPlaylistDirDocument() ?: return

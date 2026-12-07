@@ -42,6 +42,7 @@ class SettingsRepository(private val context: Context) {
         val AUDIO_BALANCING_ENABLED = booleanPreferencesKey("audio_balancing_enabled")
         val AUDIO_BALANCING_MODE = stringPreferencesKey("audio_balancing_mode")
         val IGNORE_AUDIO_FOCUS = booleanPreferencesKey("ignore_audio_focus")
+        val SKIPPED_UPDATE_VERSION = stringPreferencesKey("skipped_update_version")
     }
 
     val themeFlow: Flow<AppTheme> = context.dataStore.data.map { prefs ->
@@ -86,6 +87,10 @@ class SettingsRepository(private val context: Context) {
 
     val ignoreAudioFocusFlow: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[PreferencesKeys.IGNORE_AUDIO_FOCUS] ?: false
+    }
+
+    val skippedUpdateVersionFlow: Flow<String> = context.dataStore.data.map { prefs ->
+        prefs[PreferencesKeys.SKIPPED_UPDATE_VERSION] ?: ""
     }
 
     suspend fun setTheme(theme: AppTheme) {
@@ -145,6 +150,12 @@ class SettingsRepository(private val context: Context) {
     suspend fun setIgnoreAudioFocus(ignore: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[PreferencesKeys.IGNORE_AUDIO_FOCUS] = ignore
+        }
+    }
+
+    suspend fun setSkippedUpdateVersion(versionTag: String) {
+        context.dataStore.edit { prefs ->
+            prefs[PreferencesKeys.SKIPPED_UPDATE_VERSION] = versionTag
         }
     }
 }

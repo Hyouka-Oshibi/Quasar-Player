@@ -35,6 +35,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.hyouka.quasarplayer.data.LibraryRepository
+import com.hyouka.quasarplayer.data.PlaylistImporter
 import com.hyouka.quasarplayer.playback.PlayerController
 import com.hyouka.quasarplayer.source.Downloader
 import com.hyouka.quasarplayer.source.SourceExtractor
@@ -42,8 +43,12 @@ import com.hyouka.quasarplayer.ui.library.LibraryScreen
 import com.hyouka.quasarplayer.ui.playing.PlayingScreen
 import com.hyouka.quasarplayer.ui.search.SearchScreen
 import com.hyouka.quasarplayer.ui.settings.AppTheme
+import com.hyouka.quasarplayer.ui.settings.AppUpdateChecker
+import com.hyouka.quasarplayer.ui.settings.AppUpdateDialog
+import com.hyouka.quasarplayer.ui.settings.GitHubReleaseInfo
 import com.hyouka.quasarplayer.ui.settings.SettingsRepository
 import com.hyouka.quasarplayer.ui.settings.SettingsScreen
+import com.hyouka.quasarplayer.ui.settings.UpdateCheckResult
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.firstOrNull
@@ -66,6 +71,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var settingsRepository: SettingsRepository
     private lateinit var sourceExtractor: SourceExtractor
     private lateinit var downloader: Downloader
+    private lateinit var playlistImporter: PlaylistImporter
     private val pendingRoute = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
     companion object {
@@ -206,6 +212,7 @@ class MainActivity : ComponentActivity() {
         playerController = PlayerController(applicationContext, libraryRepository)
         sourceExtractor = SourceExtractor(applicationContext)
         downloader = Downloader(applicationContext, libraryRepository, sourceExtractor, settingsRepository)
+        playlistImporter = PlaylistImporter(libraryRepository, sourceExtractor, downloader)
 
         handleIntent(intent)
 
@@ -228,6 +235,9 @@ class MainActivity : ComponentActivity() {
 
             RequestPermissionsOnLaunch()
 
+            var startupUpdateRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
+            val installedAppVersion = remember { AppUpdateChecker.getInstalledVersion(applicationContext) }
+
             LaunchedEffect(Unit) {
                 withContext(Dispatchers.IO) {
                     try {
@@ -243,6 +253,25 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Check GitHub Releases automatically on launch when connected to Wi-Fi
+            LaunchedEffect(Unit) {
+                withContext(Dispatchers.IO) {
+                    try {
+                        if (AppUpdateChecker.isOnWifi(applicationContext)) {
+                            val skippedTag = settingsRepository.skippedUpdateVersionFlow.firstOrNull().orEmpty()
+                            val result = AppUpdateChecker.checkLatestRelease(installedAppVersion)
+                            if (result is UpdateCheckResult.UpdateAvailable &&
+                                !result.release.tagName.equals(skippedTag, ignoreCase = true)
+                            ) {
+                                withContext(Dispatchers.Main) {
+                                    startupUpdateRelease = result.release
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+
             MaterialTheme(colorScheme = colorScheme) {
                 AppScaffold(
                     libraryRepository = libraryRepository,
@@ -250,9 +279,24 @@ class MainActivity : ComponentActivity() {
                     settingsRepository = settingsRepository,
                     sourceExtractor = sourceExtractor,
                     downloader = downloader,
+                    playlistImporter = playlistImporter,
                     pendingRoute = pendingRoute,
                     onRouteHandled = { pendingRoute.value = null }
                 )
+
+                startupUpdateRelease?.let { release ->
+                    AppUpdateDialog(
+                        release = release,
+                        currentVersion = installedAppVersion,
+                        onDismiss = { startupUpdateRelease = null },
+                        onSkipVersion = {
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                settingsRepository.setSkippedUpdateVersion(release.tagName)
+                            }
+                            startupUpdateRelease = null
+                        }
+                    )
+                }
             }
         }
     }
@@ -298,6 +342,7 @@ private fun AppScaffold(
     settingsRepository: SettingsRepository,
     sourceExtractor: SourceExtractor,
     downloader: Downloader,
+    playlistImporter: PlaylistImporter,
     pendingRoute: kotlinx.coroutines.flow.StateFlow<String?>,
     onRouteHandled: () -> Unit
 ) {
@@ -387,7 +432,8 @@ private fun AppScaffold(
             composable(Destination.Library.route) {
                 LibraryScreen(
                     libraryRepository = libraryRepository,
-                    playerController = playerController
+                    playerController = playerController,
+                    playlistImporter = playlistImporter
                 )
             }
             composable(Destination.Search.route) {

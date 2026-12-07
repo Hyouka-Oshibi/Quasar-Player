@@ -66,7 +66,9 @@ class Downloader(
         }
     }
 
-    suspend fun download(searchResult: SearchResult): Boolean = withContext(Dispatchers.IO) {
+    suspend fun download(searchResult: SearchResult): Boolean = downloadAndGetTrack(searchResult) != null
+
+    suspend fun downloadAndGetTrack(searchResult: SearchResult): Track? = withContext(Dispatchers.IO) {
         val taskId = UUID.randomUUID().toString()
         val initialTask = DownloadTask(id = taskId, title = searchResult.title, progress = 0f)
 
@@ -80,7 +82,7 @@ class Downloader(
                     delay(3000L)
                     _activeDownloads.update { list -> list.filterNot { it.id == taskId } }
                 }
-                return@withContext false
+                return@withContext null
             }
 
             downloadInternal(taskId, streamInfo)
@@ -91,7 +93,7 @@ class Downloader(
                 delay(3000L)
                 _activeDownloads.update { list -> list.filterNot { it.id == taskId } }
             }
-            false
+            null
         }
     }
 
@@ -102,7 +104,7 @@ class Downloader(
         _activeDownloads.update { it + initialTask }
 
         try {
-            downloadInternal(taskId, streamInfo)
+            downloadInternal(taskId, streamInfo) != null
         } catch (e: Exception) {
             e.printStackTrace()
             updateTaskStatus(taskId, DownloadStatus.FAILED, 0f)
@@ -114,7 +116,7 @@ class Downloader(
         }
     }
 
-    private suspend fun downloadInternal(taskId: String, streamInfo: StreamInfo): Boolean {
+    private suspend fun downloadInternal(taskId: String, streamInfo: StreamInfo): Track? {
         var sanitizedTitle = streamInfo.title.replace(Regex("[\\\\/:*?\"<>|\\x00]"), "_").trim()
         if (sanitizedTitle.isBlank()) sanitizedTitle = "Unknown Track"
 
@@ -147,7 +149,7 @@ class Downloader(
 
             if (downloadedTempFile == null || !downloadedTempFile.exists()) {
                 updateTaskStatus(taskId, DownloadStatus.FAILED, 0f)
-                return false
+                return null
             }
 
             val candidateUrls = mutableListOf<String>()
@@ -221,7 +223,7 @@ class Downloader(
             } else {
                 updateTaskStatus(taskId, DownloadStatus.FAILED, 0f)
                 downloadedTempFile.delete()
-                return false
+                return null
             }
 
             val actualFileName = targetDocFile?.name ?: fileName
@@ -238,6 +240,12 @@ class Downloader(
 
             downloadedTempFile.delete()
 
+            val detectedSourceType = if (streamInfo.webpageUrl.contains("soundcloud.com", ignoreCase = true)) {
+                SourceType.SOUNDCLOUD.name
+            } else {
+                SourceType.YOUTUBE.name
+            }
+
             val newTrack = Track(
                 id = libraryRepository.generateStableId(if (libraryRepository.currentMusicFolder.startsWith("content://")) actualFileName else targetPath),
                 uri = fileUri,
@@ -246,7 +254,10 @@ class Downloader(
                 durationMs = streamInfo.durationMs,
                 hasEmbeddedArt = jpegBytes != null,
                 artworkPath = localArtworkFile?.absolutePath,
-                lastModified = System.currentTimeMillis()
+                lastModified = System.currentTimeMillis(),
+                sourceType = detectedSourceType,
+                sourceId = streamInfo.id,
+                sourceUrl = streamInfo.webpageUrl
             )
             libraryRepository.addTrackToIndex(newTrack)
 
@@ -255,7 +266,7 @@ class Downloader(
                 delay(3000L)
                 _activeDownloads.update { list -> list.filterNot { it.id == taskId } }
             }
-            return true
+            return newTrack
         } catch (e: Exception) {
             e.printStackTrace()
             updateTaskStatus(taskId, DownloadStatus.FAILED, 0f)
@@ -263,7 +274,7 @@ class Downloader(
                 delay(3000L)
                 _activeDownloads.update { list -> list.filterNot { it.id == taskId } }
             }
-            return false
+            return null
         }
     }
 
