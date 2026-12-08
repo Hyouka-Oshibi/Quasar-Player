@@ -39,7 +39,7 @@ dependencies {
 val quasarVersion = (findProperty("quasarDesktopVersion") as? String)
     ?.trim()
     ?.takeIf { it.isNotEmpty() }
-    ?: "0.10.0"
+    ?: "0.10.1"
 
 // macOS DMG requires MAJOR >= 1 in jpackage; Windows MSI/EXE & Linux DEB use the exact app version (e.g. 0.10.0)
 val macDmgVersion = if (quasarVersion.startsWith("0.")) "1.${quasarVersion.removePrefix("0.")}" else quasarVersion
@@ -62,7 +62,7 @@ compose.desktop {
             version.set("7.10.0")
             isEnabled.set(true)
             obfuscate.set(true)
-            optimize.set(true)
+            optimize.set(false)
             configurationFiles.from(project.file("proguard-rules.pro"))
         }
 

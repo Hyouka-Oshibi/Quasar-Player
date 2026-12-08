@@ -41,7 +41,7 @@ sealed class DesktopUpdateResult {
 }
 
 object DesktopUpdateChecker {
-    const val CURRENT_VERSION = "0.10.0"
+    const val CURRENT_VERSION = "0.10.1"
     private const val RELEASES_API = "https://api.github.com/repos/Hyouka-Oshibi/Quasar-Player/releases/latest"
 
     private val client = OkHttpClient.Builder()

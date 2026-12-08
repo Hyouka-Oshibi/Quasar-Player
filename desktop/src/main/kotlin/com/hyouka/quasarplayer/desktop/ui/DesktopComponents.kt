@@ -144,7 +144,7 @@ object DesktopImageCache {
             var cropH = srcH.toFloat()
 
             if (trimLetterbox && srcW >= 48 && srcH >= 48) {
-                val sampleScale = 128f / maxOf(srcW, srcH).toFloat()
+                val sampleScale = 192f / maxOf(srcW, srcH).toFloat()
                 val sampleW = (srcW * sampleScale).toInt().coerceIn(48, srcW)
                 val sampleH = (srcH * sampleScale).toInt().coerceIn(48, srcH)
                 val sampleBmp = SkiaBitmap()

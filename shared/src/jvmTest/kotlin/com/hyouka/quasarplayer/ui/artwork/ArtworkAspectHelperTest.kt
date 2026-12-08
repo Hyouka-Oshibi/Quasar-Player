@@ -44,6 +44,60 @@ class ArtworkAspectHelperTest {
     }
 
     @Test
+    fun detectLetterboxCropTrimsYoutubeTopicSquareInWideFrame() {
+        // 1280x720 Topic video: 720x720 square album cover centered inside dark-gray pillarboxes
+        val w = 1280
+        val h = 720
+        val side = 280
+        val crop = ArtworkAspectHelper.detectLetterboxCrop(w, h) { x, _ ->
+            if (x < side || x >= w - side) 0xFF20222A.toInt() else 0xFFE86A92.toInt()
+        }
+        assertEquals(side, crop.left)
+        assertEquals(0, crop.top)
+        assertEquals(720, crop.width)
+        assertEquals(720, crop.height)
+    }
+
+    @Test
+    fun detectLetterboxCropTrimsDoubleBoxedYoutubeTopicHqDefault() {
+        // 480x360 hqdefault.jpg of a YouTube Topic track:
+        // 45px black top/bottom bars + 105px solid-color side pillarboxes -> 270x270 square!
+        val w = 480
+        val h = 360
+        val topBar = 45
+        val sideBar = 105
+        val crop = ArtworkAspectHelper.detectLetterboxCrop(w, h) { x, y ->
+            when {
+                y < topBar || y >= h - topBar -> 0xFF000000.toInt()
+                x < sideBar || x >= w - sideBar -> 0xFF1E1E2E.toInt()
+                else -> 0xFF89B4FA.toInt()
+            }
+        }
+        assertEquals(sideBar, crop.left)
+        assertEquals(topBar, crop.top)
+        assertEquals(270, crop.width)
+        assertEquals(270, crop.height)
+    }
+
+    @Test
+    fun detectLetterboxCropPreservesSquareAlbumWithColoredBorder() {
+        val w = 500
+        val h = 500
+        val border = 40
+        val crop = ArtworkAspectHelper.detectLetterboxCrop(w, h) { x, y ->
+            if (x < border || x >= w - border || y < border || y >= h - border) {
+                0xFFF5F5F5.toInt()
+            } else {
+                0xFF3344AA.toInt()
+            }
+        }
+        assertEquals(0, crop.left)
+        assertEquals(0, crop.top)
+        assertEquals(500, crop.width)
+        assertEquals(500, crop.height)
+    }
+
+    @Test
     fun detectLetterboxCropPreservesAllBlackArtwork() {
         val crop = ArtworkAspectHelper.detectLetterboxCrop(400, 400) { _, _ ->
             0xFF000000.toInt()
