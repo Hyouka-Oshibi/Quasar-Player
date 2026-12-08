@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import com.yausername.youtubedl_android.YoutubeDL
@@ -175,7 +176,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
                     ) {
                         AudioBalancingMode.entries.forEach { mode ->
                             FilterChip(
@@ -183,7 +184,14 @@ fun SettingsScreen(
                                 onClick = {
                                     scope.launch { settingsRepository.setAudioBalancingMode(mode) }
                                 },
-                                label = { Text(mode.displayName) },
+                                label = {
+                                    Text(
+                                        text = mode.displayName,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -479,7 +487,7 @@ fun SettingsScreen(
                     )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
+                Button(
                     onClick = {
                         scope.launch {
                             isCheckingAppUpdate = true
@@ -510,7 +518,7 @@ fun SettingsScreen(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.onPrimary
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Checking GitHub Releases...")

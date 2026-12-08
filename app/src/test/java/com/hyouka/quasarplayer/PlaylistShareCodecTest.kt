@@ -197,10 +197,10 @@ class PlaylistShareCodecTest {
         assertEquals("Best with headphones", decoded.note)
         assertEquals(1, decoded.items.size)
 
-        // Blank author & note should fall back to compact QPL1
+        // Blank author & note with 0 duration should fall back to compact QPL1
         val compact = PlaylistShareCodec.encode(
             playlistName = "Night Drive",
-            tracks = tracks,
+            tracks = listOf(tracks.first().copy(durationMs = 0L)),
             author = "   ",
             note = ""
         )
@@ -209,6 +209,41 @@ class PlaylistShareCodecTest {
         assertNotNull(decodedCompact)
         assertNull(decodedCompact!!.author)
         assertNull(decodedCompact.note)
+
+        // Duration should be preserved in QPL2 header
+        assertEquals(212L, decoded.totalDurationSec)
+    }
+
+    @Test
+    fun encodeAndDecodeTrack_qtr1RoundTripAndOverlapMatch() {
+        val ytTrack = Track(
+            id = "t_yt",
+            uri = "file:///Music/QuasarPlayer/Never Gonna [dQw4w9WgXcQ].opus",
+            title = "Never Gonna",
+            artist = "Rick",
+            durationMs = 212_000L
+        )
+        val encoded = PlaylistShareCodec.encodeTrack(ytTrack)
+        assertTrue(encoded.isDownloadable)
+        assertTrue(encoded.code.startsWith("QTR1|"))
+
+        val shareMsg = PlaylistShareCodec.formatTrackShareMessage(ytTrack, encoded.code)
+        val decoded = PlaylistShareCodec.decodeTrack("Check this out:\n$shareMsg")
+        assertNotNull(decoded)
+        assertEquals("Never Gonna", decoded!!.title)
+        assertEquals(SharedTrackItem.YouTube("dQw4w9WgXcQ"), decoded.item)
+
+        // Overlap match against renamed copy in receiver's library
+        val receiverLibrary = listOf(
+            Track("receiver_id", "file:///Music/QuasarPlayer/Different Title [dQw4w9WgXcQ].opus", "Different Title", "Rick", 212_000L)
+        )
+        val matchedSlot = PlaylistShareCodec.matchSingleTrack(decoded, receiverLibrary)
+        assertTrue(matchedSlot is ImportTrackSlot.Matched)
+        assertEquals("receiver_id", (matchedSlot as ImportTrackSlot.Matched).existingTrack.id)
+
+        // Missing from empty library -> MissingDownloadable
+        val missingSlot = PlaylistShareCodec.matchSingleTrack(decoded, emptyList())
+        assertTrue(missingSlot is ImportTrackSlot.MissingDownloadable)
     }
 
     @Test

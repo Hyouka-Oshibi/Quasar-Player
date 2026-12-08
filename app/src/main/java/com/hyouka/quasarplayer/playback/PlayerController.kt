@@ -180,6 +180,20 @@ class PlayerController(
 
     fun getCurrentPosition(): Long = mediaController?.currentPosition?.coerceAtLeast(0L) ?: 0L
 
+    fun updateTrackTitle(trackId: String, newTitle: String) {
+        activeQueueTracks = activeQueueTracks.map {
+            if (it.id == trackId) it.copy(title = newTitle) else it
+        }
+        _state.update { state ->
+            state.copy(
+                currentTrack = state.currentTrack?.let { if (it.id == trackId) it.copy(title = newTitle) else it },
+                nextTrack = state.nextTrack?.let { if (it.id == trackId) it.copy(title = newTitle) else it },
+                previousTrack = state.previousTrack?.let { if (it.id == trackId) it.copy(title = newTitle) else it },
+                queue = activeQueueTracks
+            )
+        }
+    }
+
     fun stop() {
         val controller = mediaController ?: return
         if (controller.isPlaying) {

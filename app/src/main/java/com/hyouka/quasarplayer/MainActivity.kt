@@ -13,6 +13,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -61,6 +62,13 @@ sealed class Destination(val route: String, val label: String) {
     data object Playing : Destination("playing", "Playing")
     data object Settings : Destination("settings", "Settings")
 }
+
+data class LibraryJumpRequest(
+    val id: Long = System.nanoTime(),
+    val playlistName: String? = null,
+    val scrollToTrackId: String? = null,
+    val openPlaylistsTab: Boolean = false
+)
 
 private val destinations = listOf(Destination.Library, Destination.Search, Destination.Playing, Destination.Settings)
 
@@ -349,7 +357,16 @@ private fun AppScaffold(
     val navController = rememberNavController()
     val coroutineScope = rememberCoroutineScope()
     val targetRoute by pendingRoute.collectAsState()
-    var pendingOpenPlaylistName by remember { mutableStateOf<String?>(null) }
+    var pendingLibraryJump by remember { mutableStateOf<LibraryJumpRequest?>(null) }
+
+    val navigateToLibrary: (LibraryJumpRequest) -> Unit = { request ->
+        pendingLibraryJump = request
+        navController.navigate(Destination.Library.route) {
+            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
 
     LaunchedEffect(targetRoute) {
         targetRoute?.let { route ->
@@ -367,13 +384,20 @@ private fun AppScaffold(
             NavigationBar {
                 val backStackEntry by navController.currentBackStackEntryAsState()
                 val currentDestination = backStackEntry?.destination
+                val playerState by playerController.state.collectAsState()
 
                 destinations.forEach { dest ->
+                    val isPlayingDest = dest == Destination.Playing
                     val icon = when (dest) {
                         Destination.Library -> Icons.Filled.Folder
                         Destination.Search -> Icons.Filled.Search
-                        Destination.Playing -> Icons.Filled.PlayArrow
+                        Destination.Playing -> if (playerState.isPlaying) Icons.Filled.PlayArrow else Icons.Filled.Pause
                         Destination.Settings -> Icons.Filled.Settings
+                    }
+                    val label = if (isPlayingDest) {
+                        if (playerState.isPlaying) "Playing" else "Pausing"
+                    } else {
+                        dest.label
                     }
                     val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
 
@@ -386,8 +410,8 @@ private fun AppScaffold(
                                 restoreState = true
                             }
                         },
-                        icon = { Icon(icon, contentDescription = dest.label) },
-                        label = { Text(dest.label) }
+                        icon = { Icon(icon, contentDescription = label) },
+                        label = { Text(label) }
                     )
                 }
             }
@@ -435,8 +459,25 @@ private fun AppScaffold(
                     libraryRepository = libraryRepository,
                     playerController = playerController,
                     playlistImporter = playlistImporter,
-                    pendingOpenPlaylistName = pendingOpenPlaylistName,
-                    onPendingOpenPlaylistHandled = { pendingOpenPlaylistName = null }
+                    sourceExtractor = sourceExtractor,
+                    downloader = downloader,
+                    pendingJumpRequest = pendingLibraryJump,
+                    onPendingJumpHandled = { pendingLibraryJump = null },
+                    onNavigateToOnlineSearch = { query ->
+                        libraryRepository.savedSearchQuery = query
+                        navController.navigate(Destination.Search.route) {
+                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
+                    onNavigateToPlaying = {
+                        navController.navigate(Destination.Playing.route) {
+                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
                 )
             }
             composable(Destination.Search.route) {
@@ -445,20 +486,39 @@ private fun AppScaffold(
                     sourceExtractor = sourceExtractor,
                     downloader = downloader,
                     playerController = playerController,
-                    onLibraryUpdated = { coroutineScope.launch { libraryRepository.scanLibrary() } }
+                    playlistImporter = playlistImporter,
+                    onLibraryUpdated = { coroutineScope.launch { libraryRepository.scanLibrary() } },
+                    onShowTrackInLibrary = { trackId ->
+                        navigateToLibrary(LibraryJumpRequest(scrollToTrackId = trackId))
+                    },
+                    onOpenPlaylistsTab = {
+                        navigateToLibrary(LibraryJumpRequest(openPlaylistsTab = true))
+                    }
                 )
             }
             composable(Destination.Playing.route) {
                 PlayingScreen(
                     playerController = playerController,
+                    libraryRepository = libraryRepository,
                     settingsRepository = settingsRepository,
                     onOpenPlaylist = { playlistName ->
-                        pendingOpenPlaylistName = playlistName
-                        navController.navigate(Destination.Library.route) {
-                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
+                        navigateToLibrary(LibraryJumpRequest(playlistName = playlistName))
+                    },
+                    onShowTrackInPlaylist = { playlistName, trackId ->
+                        navigateToLibrary(
+                            LibraryJumpRequest(
+                                playlistName = playlistName,
+                                scrollToTrackId = trackId
+                            )
+                        )
+                    },
+                    onShowTrackInLibrary = { trackId ->
+                        navigateToLibrary(
+                            LibraryJumpRequest(
+                                playlistName = null,
+                                scrollToTrackId = trackId
+                            )
+                        )
                     }
                 )
             }

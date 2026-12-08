@@ -26,7 +26,18 @@ data class SharedPlaylist(
     val name: String,
     val items: List<SharedTrackItem>,
     val author: String? = null,
-    val note: String? = null
+    val note: String? = null,
+    val totalDurationSec: Long? = null
+)
+
+data class SharedTrack(
+    val title: String,
+    val item: SharedTrackItem
+)
+
+data class TrackEncodeResult(
+    val code: String,
+    val isDownloadable: Boolean
 )
 
 data class PlaylistEncodeResult(
@@ -46,11 +57,20 @@ data class PlaylistImportPlan(
     val playlistName: String,
     val slots: List<ImportTrackSlot>,
     val author: String? = null,
-    val note: String? = null
+    val note: String? = null,
+    val totalDurationSec: Long? = null
 ) {
     val matchedCount: Int get() = slots.count { it is ImportTrackSlot.Matched }
     val missingDownloadableCount: Int get() = slots.count { it is ImportTrackSlot.MissingDownloadable }
     val localOnlyCount: Int get() = slots.count { it is ImportTrackSlot.MissingLocalOnly }
+
+    /**
+     * Best-effort total duration in ms: uses encoded duration from share code when available,
+     * falling back to the sum of matched local tracks' durations.
+     */
+    val estimatedTotalDurationMs: Long
+        get() = totalDurationSec?.takeIf { it > 0L }?.times(1000L)
+            ?: slots.filterIsInstance<ImportTrackSlot.Matched>().sumOf { it.existingTrack.durationMs }
 }
 
 data class ExtractedTrackSource(
@@ -62,12 +82,68 @@ data class ExtractedTrackSource(
 object PlaylistShareCodec {
     private const val PREFIX_V1 = "QPL1"
     private const val PREFIX_V2 = "QPL2"
+    private const val PREFIX_TRACK_V1 = "QTR1"
 
     private val ytUrlRegex = Regex("(?:youtube\\.com/watch\\?v=|youtu\\.be/|youtube\\.com/shorts/|youtube\\.com/embed/)([A-Za-z0-9_-]{11})")
     private val bracketIdRegex = Regex("\\[([^\\[\\]]+)\\]\\.[A-Za-z0-9]+$")
     private val ytIdRegex = Regex("^[A-Za-z0-9_-]{11}$")
     private val scNumericIdRegex = Regex("^\\d{5,10}$")
     private val scDoubleIdRegex = Regex("^\\d+\\.\\d+(?:[eE]\\+?\\d+)?$")
+
+    fun encodeTrack(
+        track: Track,
+        readPurl: (Track) -> String? = { null }
+    ): TrackEncodeResult {
+        val cleanTitle = track.title.trim().take(80).ifEmpty { "Track" }
+        val encodedTitle = percentEncode(cleanTitle)
+        val item = toSharedTrackItem(track, readPurl)
+        val encodedItem = encodeSharedItem(item)
+        val isDownloadable = item !is SharedTrackItem.LocalFallback
+        return TrackEncodeResult(
+            code = "$PREFIX_TRACK_V1|$encodedTitle|$encodedItem",
+            isDownloadable = isDownloadable
+        )
+    }
+
+    fun formatTrackShareMessage(track: Track, code: String): String {
+        val artistPart = track.artist?.takeIf { it.isNotBlank() && !it.equals("Unknown Artist", ignoreCase = true) }
+        return buildString {
+            append(track.title.trim().ifEmpty { "Track" })
+            if (artistPart != null) append(" — $artistPart")
+            append("\n")
+            append(code)
+        }
+    }
+
+    fun decodeTrack(rawInput: String?): SharedTrack? {
+        if (rawInput.isNullOrBlank()) return null
+        val startIdx = rawInput.indexOf("$PREFIX_TRACK_V1|")
+        if (startIdx == -1) return null
+
+        val tail = rawInput.substring(startIdx)
+        val endIdx = tail.indexOfFirst { it.isWhitespace() }
+        val token = if (endIdx == -1) tail else tail.substring(0, endIdx)
+
+        val parts = token.split('|', limit = 3)
+        if (parts.size != 3 || parts[0] != PREFIX_TRACK_V1) return null
+
+        val title = percentDecode(parts[1]).ifEmpty { "Shared Track" }
+        val item = decodeSharedItem(parts[2]) ?: return null
+        return SharedTrack(title = title, item = item)
+    }
+
+    fun matchSingleTrack(
+        shared: SharedTrack,
+        libraryTracks: List<Track>,
+        readPurl: (Track) -> String? = { null }
+    ): ImportTrackSlot {
+        val plan = buildImportPlan(
+            shared = SharedPlaylist(name = shared.title, items = listOf(shared.item)),
+            libraryTracks = libraryTracks,
+            readPurl = readPurl
+        )
+        return plan.slots.first()
+    }
 
     fun encode(
         playlistName: String,
@@ -80,38 +156,23 @@ object PlaylistShareCodec {
         val encodedName = percentEncode(cleanName)
         val cleanAuthor = author?.trim()?.take(60)?.ifEmpty { null }
         val cleanNote = note?.trim()?.replace(Regex("\\s+"), " ")?.take(140)?.ifEmpty { null }
+        val totalDurationSec = (tracks.sumOf { it.durationMs } / 1000L).coerceAtLeast(0L)
 
         var downloadableCount = 0
         var localOnlyCount = 0
 
         val encodedItems = tracks.map { track ->
             val item = toSharedTrackItem(track, readPurl)
-            when (item) {
-                is SharedTrackItem.YouTube -> {
-                    downloadableCount++
-                    "y:${item.videoId}"
-                }
-                is SharedTrackItem.SoundCloudId -> {
-                    downloadableCount++
-                    "s:${item.trackId}"
-                }
-                is SharedTrackItem.DirectUrl -> {
-                    downloadableCount++
-                    "u:${base64UrlEncode(item.url)}"
-                }
-                is SharedTrackItem.LocalFallback -> {
-                    localOnlyCount++
-                    val payload = "${item.title}\t${item.artist.orEmpty()}\t${item.durationSec}"
-                    "l:${base64UrlEncode(payload)}"
-                }
-            }
+            if (item is SharedTrackItem.LocalFallback) localOnlyCount++ else downloadableCount++
+            encodeSharedItem(item)
         }
 
         val itemsStr = encodedItems.joinToString(",")
-        val code = if (cleanAuthor != null || cleanNote != null) {
+        val code = if (cleanAuthor != null || cleanNote != null || totalDurationSec > 0L) {
             val encodedAuthor = cleanAuthor?.let { percentEncode(it) }.orEmpty()
             val encodedNote = cleanNote?.let { percentEncode(it) }.orEmpty()
-            "$PREFIX_V2|$encodedName|$encodedAuthor|$encodedNote|$itemsStr"
+            val durStr = if (totalDurationSec > 0L) totalDurationSec.toString() else ""
+            "$PREFIX_V2|$encodedName|$encodedAuthor|$encodedNote|$durStr|$itemsStr"
         } else {
             "$PREFIX_V1|$encodedName|$itemsStr"
         }
@@ -122,6 +183,46 @@ object PlaylistShareCodec {
             downloadableCount = downloadableCount,
             localOnlyCount = localOnlyCount
         )
+    }
+
+    private fun encodeSharedItem(item: SharedTrackItem): String {
+        return when (item) {
+            is SharedTrackItem.YouTube -> "y:${item.videoId}"
+            is SharedTrackItem.SoundCloudId -> "s:${item.trackId}"
+            is SharedTrackItem.DirectUrl -> "u:${base64UrlEncode(item.url)}"
+            is SharedTrackItem.LocalFallback -> {
+                val payload = "${item.title}\t${item.artist.orEmpty()}\t${item.durationSec}"
+                "l:${base64UrlEncode(payload)}"
+            }
+        }
+    }
+
+    private fun decodeSharedItem(rawItem: String): SharedTrackItem? {
+        val trimmed = rawItem.trim()
+        if (trimmed.length < 3 || trimmed[1] != ':') return null
+        val type = trimmed[0]
+        val value = trimmed.substring(2)
+        return when (type) {
+            'y' -> if (ytIdRegex.matches(value)) SharedTrackItem.YouTube(value) else null
+            's' -> normalizeSoundCloudNumericId(value)?.let { SharedTrackItem.SoundCloudId(it) }
+            'u' -> {
+                val decodedUrl = base64UrlDecode(value)?.trim()
+                if (!decodedUrl.isNullOrBlank() &&
+                    (decodedUrl.startsWith("https://") || decodedUrl.startsWith("http://"))
+                ) SharedTrackItem.DirectUrl(decodedUrl) else null
+            }
+            'l' -> {
+                val decodedPayload = base64UrlDecode(value)
+                if (!decodedPayload.isNullOrBlank()) {
+                    val fields = decodedPayload.split('\t')
+                    val title = fields.getOrNull(0)?.trim().orEmpty()
+                    val artist = fields.getOrNull(1)?.trim()?.ifEmpty { null }
+                    val durationSec = fields.getOrNull(2)?.toLongOrNull() ?: 0L
+                    if (title.isNotEmpty()) SharedTrackItem.LocalFallback(title, artist, durationSec) else null
+                } else null
+            }
+            else -> null
+        }
     }
 
     fun formatShareMessage(
@@ -162,21 +263,35 @@ object PlaylistShareCodec {
         val name: String
         val author: String?
         val note: String?
+        val totalDurationSec: Long?
         val itemsPart: String
 
         if (token.startsWith("$PREFIX_V2|")) {
-            val parts = token.split('|', limit = 5)
-            if (parts.size != 5 || parts[0] != PREFIX_V2) return null
-            name = percentDecode(parts[1]).ifEmpty { "Imported Playlist" }
-            author = percentDecode(parts[2]).ifEmpty { null }
-            note = percentDecode(parts[3]).ifEmpty { null }
-            itemsPart = parts[4].trim()
+            val parts = token.split('|', limit = 6)
+            when (parts.size) {
+                6 -> {
+                    name = percentDecode(parts[1]).ifEmpty { "Imported Playlist" }
+                    author = percentDecode(parts[2]).ifEmpty { null }
+                    note = percentDecode(parts[3]).ifEmpty { null }
+                    totalDurationSec = parts[4].trim().toLongOrNull()?.takeIf { it > 0L }
+                    itemsPart = parts[5].trim()
+                }
+                5 -> {
+                    name = percentDecode(parts[1]).ifEmpty { "Imported Playlist" }
+                    author = percentDecode(parts[2]).ifEmpty { null }
+                    note = percentDecode(parts[3]).ifEmpty { null }
+                    totalDurationSec = null
+                    itemsPart = parts[4].trim()
+                }
+                else -> return null
+            }
         } else if (token.startsWith("$PREFIX_V1|")) {
             val parts = token.split('|', limit = 3)
             if (parts.size != 3 || parts[0] != PREFIX_V1) return null
             name = percentDecode(parts[1]).ifEmpty { "Imported Playlist" }
             author = null
             note = null
+            totalDurationSec = null
             itemsPart = parts[2].trim()
         } else {
             return null
@@ -184,53 +299,15 @@ object PlaylistShareCodec {
 
         if (itemsPart.isEmpty()) return null
 
-        val items = mutableListOf<SharedTrackItem>()
-        for (rawItem in itemsPart.split(',')) {
-            val trimmed = rawItem.trim()
-            if (trimmed.length < 3 || trimmed[1] != ':') continue
-            val type = trimmed[0]
-            val value = trimmed.substring(2)
-            when (type) {
-                'y' -> {
-                    if (ytIdRegex.matches(value)) {
-                        items.add(SharedTrackItem.YouTube(value))
-                    }
-                }
-                's' -> {
-                    val normalized = normalizeSoundCloudNumericId(value)
-                    if (normalized != null) {
-                        items.add(SharedTrackItem.SoundCloudId(normalized))
-                    }
-                }
-                'u' -> {
-                    val decodedUrl = base64UrlDecode(value)?.trim()
-                    if (!decodedUrl.isNullOrBlank() &&
-                        (decodedUrl.startsWith("https://") || decodedUrl.startsWith("http://"))
-                    ) {
-                        items.add(SharedTrackItem.DirectUrl(decodedUrl))
-                    }
-                }
-                'l' -> {
-                    val decodedPayload = base64UrlDecode(value)
-                    if (!decodedPayload.isNullOrBlank()) {
-                        val fields = decodedPayload.split('\t')
-                        val title = fields.getOrNull(0)?.trim().orEmpty()
-                        val artist = fields.getOrNull(1)?.trim()?.ifEmpty { null }
-                        val durationSec = fields.getOrNull(2)?.toLongOrNull() ?: 0L
-                        if (title.isNotEmpty()) {
-                            items.add(SharedTrackItem.LocalFallback(title, artist, durationSec))
-                        }
-                    }
-                }
-            }
-        }
+        val items = itemsPart.split(',').mapNotNull { decodeSharedItem(it) }
 
         if (items.isEmpty()) return null
         return SharedPlaylist(
             name = name,
             items = items,
             author = author,
-            note = note
+            note = note,
+            totalDurationSec = totalDurationSec
         )
     }
 
@@ -431,7 +508,8 @@ object PlaylistShareCodec {
             playlistName = shared.name,
             slots = slots,
             author = shared.author,
-            note = shared.note
+            note = shared.note,
+            totalDurationSec = shared.totalDurationSec
         )
     }
 

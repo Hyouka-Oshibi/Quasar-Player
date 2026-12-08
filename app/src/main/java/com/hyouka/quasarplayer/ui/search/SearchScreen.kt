@@ -26,12 +26,19 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.hyouka.quasarplayer.data.LibraryRepository
+import com.hyouka.quasarplayer.data.Playlist
+import com.hyouka.quasarplayer.data.PlaylistImportPlan
+import com.hyouka.quasarplayer.data.PlaylistImporter
+import com.hyouka.quasarplayer.data.PlaylistShareCodec
+import com.hyouka.quasarplayer.data.SharedTrack
 import com.hyouka.quasarplayer.source.DownloadStatus
 import com.hyouka.quasarplayer.source.Downloader
 import com.hyouka.quasarplayer.source.SearchResult
 import com.hyouka.quasarplayer.source.SourceExtractor
 import com.hyouka.quasarplayer.source.SourceType
+import com.hyouka.quasarplayer.ui.common.ImportPlaylistPreviewDialog
 import com.hyouka.quasarplayer.ui.common.NetworkImage
+import com.hyouka.quasarplayer.ui.common.SharedSongDetectedDialog
 import com.hyouka.quasarplayer.ui.library.PreviewSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -45,7 +52,10 @@ fun SearchScreen(
     sourceExtractor: SourceExtractor,
     downloader: Downloader,
     playerController: PlayerController,
-    onLibraryUpdated: () -> Unit
+    playlistImporter: PlaylistImporter,
+    onLibraryUpdated: () -> Unit,
+    onShowTrackInLibrary: (String) -> Unit = {},
+    onOpenPlaylistsTab: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -62,6 +72,10 @@ fun SearchScreen(
 
     var isSearching by remember { mutableStateOf(false) }
     var previewResult by remember { mutableStateOf<SearchResult?>(null) }
+    var detectedSharedTrack by remember { mutableStateOf<SharedTrack?>(null) }
+    var pendingImportPlan by remember { mutableStateOf<PlaylistImportPlan?>(null) }
+    var pendingImportName by remember { mutableStateOf("") }
+    var existingPlaylists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
     val activeDownloads by downloader.activeDownloads.collectAsState()
 
     // Sync search query changes from other screens
@@ -108,10 +122,42 @@ fun SearchScreen(
             .fillMaxSize()
             .padding(16.dp)
     ) {
-        // Search Bar (Persistent search term across tabs)
+        // Search Bar (Persistent search term across tabs; also detects QTR1/QPL1/QPL2 share codes)
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { newQuery ->
+                val decodedSong = PlaylistShareCodec.decodeTrack(newQuery)
+                if (decodedSong != null) {
+                    searchQuery = ""
+                    libraryRepository.savedSearchQuery = ""
+                    keyboardController?.hide()
+                    detectedSharedTrack = decodedSong
+                    return@OutlinedTextField
+                }
+
+                val decodedPlaylist = PlaylistShareCodec.decode(newQuery)
+                if (decodedPlaylist != null) {
+                    searchQuery = ""
+                    libraryRepository.savedSearchQuery = ""
+                    keyboardController?.hide()
+                    scope.launch(Dispatchers.IO) {
+                        val currentTracks = libraryRepository.loadCachedIndex()
+                        val loadedPlaylists = libraryRepository.listPlaylists()
+                        val plan = PlaylistShareCodec.buildImportPlan(
+                            shared = decodedPlaylist,
+                            libraryTracks = currentTracks,
+                            readPurl = { libraryRepository.readOpusPurl(it) }
+                        )
+                        val suggestedName = libraryRepository.generateUniquePlaylistName(decodedPlaylist.name, loadedPlaylists)
+                        withContext(Dispatchers.Main) {
+                            existingPlaylists = loadedPlaylists
+                            pendingImportName = suggestedName
+                            pendingImportPlan = plan
+                        }
+                    }
+                    return@OutlinedTextField
+                }
+
                 searchQuery = newQuery
                 libraryRepository.savedSearchQuery = newQuery
 
@@ -134,7 +180,7 @@ fun SearchScreen(
                 }
             },
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Search or link") },
+            placeholder = { Text("Search, link or code") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
@@ -354,6 +400,41 @@ fun SearchScreen(
                     }
                 }
             }
+        )
+    }
+
+    // Detected Shared Song Code Prompt
+    detectedSharedTrack?.let { sharedTrack ->
+        SharedSongDetectedDialog(
+            sharedTrack = sharedTrack,
+            libraryRepository = libraryRepository,
+            sourceExtractor = sourceExtractor,
+            downloader = downloader,
+            playerController = playerController,
+            onShowInLibrary = { trackId ->
+                onShowTrackInLibrary(trackId)
+            },
+            onSearchOnline = { query ->
+                searchQuery = query
+                libraryRepository.savedSearchQuery = query
+                performSearch(query, selectedSource)
+            },
+            onLibraryUpdated = { onLibraryUpdated() },
+            onDismiss = { detectedSharedTrack = null }
+        )
+    }
+
+    // Detected Shared Playlist Code Prompt (Quick Import with thumbnail, count, duration, author)
+    pendingImportPlan?.let { plan ->
+        ImportPlaylistPreviewDialog(
+            plan = plan,
+            initialName = pendingImportName,
+            existingPlaylists = existingPlaylists,
+            libraryRepository = libraryRepository,
+            sourceExtractor = sourceExtractor,
+            playlistImporter = playlistImporter,
+            onDismiss = { pendingImportPlan = null },
+            onImportStarted = { onOpenPlaylistsTab() }
         )
     }
 }
