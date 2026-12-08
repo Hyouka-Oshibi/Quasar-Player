@@ -44,6 +44,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
 
     val currentTheme by settingsRepository.themeFlow.collectAsState(initial = AppTheme.SYSTEM)
+    val artworkAspectMode by settingsRepository.artworkAspectModeFlow.collectAsState(initial = ArtworkAspectMode.ADAPTIVE)
     val currentFolder by settingsRepository.musicFolderFlow.collectAsState(initial = "Music/QuasarPlayer")
     val sleepModeEnabled by settingsRepository.sleepModeEnabledFlow.collectAsState(initial = false)
     val sleepModeEndTimestamp by settingsRepository.sleepModeEndTimestampFlow.collectAsState(initial = 0L)
@@ -141,6 +142,29 @@ fun SettingsScreen(
                                 scope.launch { settingsRepository.setTheme(theme) }
                             },
                             label = { Text(theme.name.lowercase().replaceFirstChar { it.uppercase() }) }
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(text = "Playing Thumbnail Shape", style = MaterialTheme.typography.bodyMedium)
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "Matches vertical, square, and widescreen artwork on the Playing screen.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ArtworkAspectMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = artworkAspectMode == mode,
+                            onClick = {
+                                scope.launch { settingsRepository.setArtworkAspectMode(mode) }
+                            },
+                            label = { Text(mode.displayName) }
                         )
                     }
                 }

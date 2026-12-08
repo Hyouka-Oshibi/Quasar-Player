@@ -13,6 +13,7 @@ class SettingsRepository(private val context: Context) {
 
     private object PreferencesKeys {
         val THEME = stringPreferencesKey("app_theme")
+        val ARTWORK_ASPECT_MODE = stringPreferencesKey("artwork_aspect_mode")
         val LOOP_DEFAULT = intPreferencesKey("loop_default")
         val SHUFFLE_DEFAULT = booleanPreferencesKey("shuffle_default")
         val MUSIC_FOLDER = stringPreferencesKey("music_folder")
@@ -31,6 +32,10 @@ class SettingsRepository(private val context: Context) {
             "DARK" -> AppTheme.DARK
             else -> AppTheme.SYSTEM
         }
+    }
+
+    val artworkAspectModeFlow: Flow<ArtworkAspectMode> = context.dataStore.data.map { prefs ->
+        ArtworkAspectMode.fromString(prefs[PreferencesKeys.ARTWORK_ASPECT_MODE])
     }
 
     val loopDefaultFlow: Flow<Int> = context.dataStore.data.map { prefs ->
@@ -76,6 +81,12 @@ class SettingsRepository(private val context: Context) {
     suspend fun setTheme(theme: AppTheme) {
         context.dataStore.edit { prefs ->
             prefs[PreferencesKeys.THEME] = theme.name
+        }
+    }
+
+    suspend fun setArtworkAspectMode(mode: ArtworkAspectMode) {
+        context.dataStore.edit { prefs ->
+            prefs[PreferencesKeys.ARTWORK_ASPECT_MODE] = mode.name
         }
     }
 

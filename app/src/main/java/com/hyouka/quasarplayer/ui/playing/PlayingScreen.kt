@@ -59,8 +59,11 @@ import com.hyouka.quasarplayer.data.Playlist
 import com.hyouka.quasarplayer.data.Track
 import com.hyouka.quasarplayer.playback.PlayerController
 import com.hyouka.quasarplayer.ui.common.CompactSheetActionRow
+import com.hyouka.quasarplayer.ui.common.HeroTrackArt
 import com.hyouka.quasarplayer.ui.common.TrackArt
+import com.hyouka.quasarplayer.ui.common.rememberIsAppForeground
 import com.hyouka.quasarplayer.ui.common.shareTrackViaSystemSheet
+import com.hyouka.quasarplayer.ui.settings.ArtworkAspectMode
 import com.hyouka.quasarplayer.ui.settings.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -89,6 +92,10 @@ fun PlayingScreen(
     val haptic = LocalHapticFeedback.current
     val state by playerController.state.collectAsState()
     val track = state.currentTrack
+    val isForeground = rememberIsAppForeground()
+    val artworkAspectMode by (settingsRepository?.artworkAspectModeFlow
+        ?: remember { kotlinx.coroutines.flow.flowOf(ArtworkAspectMode.ADAPTIVE) })
+        .collectAsState(initial = ArtworkAspectMode.ADAPTIVE)
 
     var activePeek by remember { mutableStateOf<PeekDirection?>(null) }
     var lastPeekDirection by remember { mutableStateOf(PeekDirection.NEXT) }
@@ -416,24 +423,27 @@ fun PlayingScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(24.dp)
             ) {
-                Box(
+                BoxWithConstraints(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxHeight()
                         .weight(0.42f)
                 ) {
-                    TrackArt(
+                    val slotH = (maxHeight * 0.88f).coerceIn(140.dp, 280.dp)
+                    val slotW = if (artworkAspectMode == ArtworkAspectMode.ADAPTIVE) {
+                        (maxWidth - 4.dp).coerceIn(140.dp, 340.dp)
+                    } else {
+                        minOf(maxWidth - 4.dp, slotH).coerceIn(140.dp, 280.dp)
+                    }
+                    HeroTrackArt(
                         track = track,
-                        modifier = Modifier
-                            .fillMaxHeight(0.88f)
-                            .aspectRatio(1f)
-                            .sizeIn(maxWidth = 280.dp, maxHeight = 280.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .combinedClickable(
-                                onClick = {},
-                                onLongClick = { openCurrentTrackSheet() }
-                            ),
-                        iconSize = 72.dp
+                        aspectMode = artworkAspectMode,
+                        isForeground = isForeground,
+                        maxWidth = slotW,
+                        maxHeight = slotH,
+                        cornerRadius = 16.dp,
+                        iconSize = 72.dp,
+                        onLongClick = { openCurrentTrackSheet() }
                     )
                 }
 
@@ -461,25 +471,28 @@ fun PlayingScreen(
             ) {
                 headerContent()
 
-                Box(
+                BoxWithConstraints(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .weight(1f, fill = false)
+                        .weight(1f)
                         .fillMaxWidth()
                         .padding(vertical = 12.dp)
                 ) {
-                    TrackArt(
+                    val slotH = maxHeight.coerceIn(160.dp, 350.dp)
+                    val slotW = if (artworkAspectMode == ArtworkAspectMode.ADAPTIVE) {
+                        (maxWidth * 0.94f).coerceIn(160.dp, 460.dp)
+                    } else {
+                        minOf(maxWidth * 0.85f, slotH).coerceIn(160.dp, 340.dp)
+                    }
+                    HeroTrackArt(
                         track = track,
-                        modifier = Modifier
-                            .sizeIn(maxWidth = 340.dp, maxHeight = 340.dp)
-                            .fillMaxWidth(0.85f)
-                            .aspectRatio(1f)
-                            .clip(RoundedCornerShape(16.dp))
-                            .combinedClickable(
-                                onClick = {},
-                                onLongClick = { openCurrentTrackSheet() }
-                            ),
-                        iconSize = 96.dp
+                        aspectMode = artworkAspectMode,
+                        isForeground = isForeground,
+                        maxWidth = slotW,
+                        maxHeight = slotH,
+                        cornerRadius = 16.dp,
+                        iconSize = 96.dp,
+                        onLongClick = { openCurrentTrackSheet() }
                     )
                 }
 

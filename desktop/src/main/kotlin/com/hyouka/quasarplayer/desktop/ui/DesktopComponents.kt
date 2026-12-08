@@ -40,11 +40,15 @@ import com.hyouka.quasarplayer.data.SharedTrack
 import com.hyouka.quasarplayer.data.Track
 import com.hyouka.quasarplayer.desktop.DesktopImportState
 import com.hyouka.quasarplayer.desktop.DesktopLibraryRepository
+import com.hyouka.quasarplayer.ui.artwork.ArtworkAspectHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.jetbrains.skia.Bitmap as SkiaBitmap
+import org.jetbrains.skia.Canvas as SkiaCanvas
 import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.ImageInfo
 import org.jetbrains.skia.Rect as SkiaRect
 import org.jetbrains.skia.SamplingMode
 import org.jetbrains.skia.Surface as SkiaSurface
@@ -79,6 +83,8 @@ object QuasarShapes {
     )
 }
 
+val LocalDesktopForeground = compositionLocalOf { true }
+
 object DesktopImageCache {
     private const val MAX_ENTRIES = 64
     private val map = Collections.synchronizedMap(
@@ -94,10 +100,11 @@ object DesktopImageCache {
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    fun get(pathOrUrl: String, maxDimPx: Int): ImageBitmap? = map["$maxDimPx|$pathOrUrl"]
+    fun get(pathOrUrl: String, maxDimPx: Int, trimLetterbox: Boolean = false): ImageBitmap? =
+        map["$maxDimPx|${if (trimLetterbox) "T" else "F"}|$pathOrUrl"]
 
-    suspend fun load(pathOrUrl: String, maxDimPx: Int): ImageBitmap? {
-        val cacheKey = "$maxDimPx|$pathOrUrl"
+    suspend fun load(pathOrUrl: String, maxDimPx: Int, trimLetterbox: Boolean = false): ImageBitmap? {
+        val cacheKey = "$maxDimPx|${if (trimLetterbox) "T" else "F"}|$pathOrUrl"
         map[cacheKey]?.let { return it }
         return withContext(Dispatchers.IO) {
             try {
@@ -111,7 +118,7 @@ object DesktopImageCache {
                     if (f.exists() && f.isFile) f.readBytes() else null
                 } ?: return@withContext null
 
-                val bitmap = decodeDownscaled(bytes, maxDimPx) ?: return@withContext null
+                val bitmap = decodeDownscaled(bytes, maxDimPx, trimLetterbox) ?: return@withContext null
                 map[cacheKey] = bitmap
                 bitmap
             } catch (_: Exception) {
@@ -120,23 +127,65 @@ object DesktopImageCache {
         }
     }
 
-    private fun decodeDownscaled(bytes: ByteArray, maxDimPx: Int): ImageBitmap? {
+    private fun decodeDownscaled(
+        bytes: ByteArray,
+        maxDimPx: Int,
+        trimLetterbox: Boolean
+    ): ImageBitmap? {
         val decoded = SkiaImage.makeFromEncoded(bytes)
         return try {
             val srcW = decoded.width
             val srcH = decoded.height
             if (srcW <= 0 || srcH <= 0) return null
 
-            if (srcW <= maxDimPx && srcH <= maxDimPx) {
+            var cropLeft = 0f
+            var cropTop = 0f
+            var cropW = srcW.toFloat()
+            var cropH = srcH.toFloat()
+
+            if (trimLetterbox && srcW >= 48 && srcH >= 48) {
+                val sampleScale = 128f / maxOf(srcW, srcH).toFloat()
+                val sampleW = (srcW * sampleScale).toInt().coerceIn(48, srcW)
+                val sampleH = (srcH * sampleScale).toInt().coerceIn(48, srcH)
+                val sampleBmp = SkiaBitmap()
+                try {
+                    sampleBmp.allocPixels(ImageInfo.makeN32Premul(sampleW, sampleH))
+                    val canvas = SkiaCanvas(sampleBmp)
+                    canvas.drawImageRect(
+                        image = decoded,
+                        src = SkiaRect.makeWH(srcW.toFloat(), srcH.toFloat()),
+                        dst = SkiaRect.makeWH(sampleW.toFloat(), sampleH.toFloat()),
+                        samplingMode = SamplingMode.LINEAR,
+                        paint = null,
+                        strict = true
+                    )
+                    val bounds = ArtworkAspectHelper.detectLetterboxCrop(sampleW, sampleH) { x, y ->
+                        sampleBmp.getColor(x, y)
+                    }
+                    if (!bounds.isFullFrame) {
+                        val invX = srcW.toFloat() / sampleW.toFloat()
+                        val invY = srcH.toFloat() / sampleH.toFloat()
+                        cropLeft = (bounds.left * invX).coerceIn(0f, srcW.toFloat() - 1f)
+                        cropTop = (bounds.top * invY).coerceIn(0f, srcH.toFloat() - 1f)
+                        cropW = (bounds.width * invX).coerceIn(1f, srcW.toFloat() - cropLeft)
+                        cropH = (bounds.height * invY).coerceIn(1f, srcH.toFloat() - cropTop)
+                    }
+                } finally {
+                    sampleBmp.close()
+                }
+            }
+
+            val needsCrop = cropLeft > 0.5f || cropTop > 0.5f || cropW < srcW - 0.5f || cropH < srcH - 0.5f
+            if (!needsCrop && srcW <= maxDimPx && srcH <= maxDimPx) {
                 decoded.toComposeImageBitmap()
             } else {
-                val scale = maxDimPx.toFloat() / maxOf(srcW, srcH).toFloat()
-                val dstW = (srcW * scale).toInt().coerceAtLeast(1)
-                val dstH = (srcH * scale).toInt().coerceAtLeast(1)
+                val scale = (maxDimPx.toFloat() / maxOf(cropW, cropH)).coerceAtMost(1f)
+                val dstW = (cropW * scale).toInt().coerceAtLeast(1)
+                val dstH = (cropH * scale).toInt().coerceAtLeast(1)
                 SkiaSurface.makeRasterN32Premul(dstW, dstH).use { surface ->
                     surface.canvas.drawImageRect(
                         image = decoded,
-                        src = SkiaRect.makeWH(srcW.toFloat(), srcH.toFloat()),
+                        src = SkiaRect.makeXYWH(cropLeft, cropTop, cropW, cropH),
                         dst = SkiaRect.makeWH(dstW.toFloat(), dstH.toFloat()),
                         samplingMode = SamplingMode.LINEAR,
                         paint = null,
@@ -160,13 +209,15 @@ fun DesktopTrackArt(
     cornerRadius: Dp = QuasarShapes.SmallRadius,
     modifier: Modifier = Modifier
 ) {
+    val isForeground = LocalDesktopForeground.current
     // Keep list thumbnails tiny in RAM (128px = ~64KB) while hero cover art stays crisp (512px = ~1MB)
     val maxDimPx = if (size <= 80.dp) 128 else 512
     var bitmap by remember(pathOrUrl, maxDimPx) {
         mutableStateOf(pathOrUrl?.let { DesktopImageCache.get(it, maxDimPx) })
     }
 
-    LaunchedEffect(pathOrUrl, maxDimPx) {
+    LaunchedEffect(pathOrUrl, maxDimPx, isForeground) {
+        if (!isForeground) return@LaunchedEffect
         if (!pathOrUrl.isNullOrBlank() && bitmap == null) {
             bitmap = DesktopImageCache.load(pathOrUrl, maxDimPx)
         }

@@ -29,6 +29,7 @@ import com.hyouka.quasarplayer.desktop.DesktopUpdateChecker
 import com.hyouka.quasarplayer.desktop.DesktopUpdateResult
 import com.hyouka.quasarplayer.desktop.UpdateDownloadProgress
 import com.hyouka.quasarplayer.ui.settings.AppTheme
+import com.hyouka.quasarplayer.ui.settings.ArtworkAspectMode
 import com.hyouka.quasarplayer.ui.settings.AudioBalancingMode
 import kotlinx.coroutines.launch
 import java.awt.Desktop
@@ -59,6 +60,9 @@ fun DesktopSettingsPane(
 
     val currentTheme = remember(settings.theme) {
         try { AppTheme.valueOf(settings.theme) } catch (_: Exception) { AppTheme.SYSTEM }
+    }
+    val currentArtworkAspectMode = remember(settings.artworkAspectMode) {
+        ArtworkAspectMode.fromString(settings.artworkAspectMode)
     }
     val currentBalanceMode = remember(settings.audioBalancingMode) {
         AudioBalancingMode.fromString(settings.audioBalancingMode)
@@ -103,6 +107,38 @@ fun DesktopSettingsPane(
                     icon = Icons.Default.DarkMode,
                     selected = currentTheme == AppTheme.DARK,
                     onClick = { settingsRepository.setTheme(AppTheme.DARK) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "Playing Thumbnail Shape",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                "Matches vertical, square, and widescreen artwork on the Playing screen.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SegmentedOptionButton(
+                    label = "Adaptive",
+                    icon = Icons.Default.AspectRatio,
+                    selected = currentArtworkAspectMode == ArtworkAspectMode.ADAPTIVE,
+                    onClick = { settingsRepository.setArtworkAspectMode(ArtworkAspectMode.ADAPTIVE) },
+                    modifier = Modifier.weight(1f)
+                )
+                SegmentedOptionButton(
+                    label = "Square",
+                    icon = Icons.Default.CropSquare,
+                    selected = currentArtworkAspectMode == ArtworkAspectMode.SQUARE,
+                    onClick = { settingsRepository.setArtworkAspectMode(ArtworkAspectMode.SQUARE) },
                     modifier = Modifier.weight(1f)
                 )
             }

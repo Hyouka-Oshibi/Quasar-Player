@@ -3,6 +3,7 @@ package com.hyouka.quasarplayer.desktop
 import com.hyouka.quasarplayer.sync.QuasarSyncEngine
 import com.hyouka.quasarplayer.sync.SyncIdentity
 import com.hyouka.quasarplayer.ui.settings.AppTheme
+import com.hyouka.quasarplayer.ui.settings.ArtworkAspectMode
 import com.hyouka.quasarplayer.ui.settings.AudioBalancingMode
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -14,6 +15,7 @@ import java.util.UUID
 
 data class DesktopSettingsData(
     val theme: String = AppTheme.SYSTEM.name,
+    val artworkAspectMode: String = ArtworkAspectMode.ADAPTIVE.name,
     val musicFolder: String = defaultMusicFolderPath(),
     val audioBalancingEnabled: Boolean = false,
     val audioBalancingMode: String = AudioBalancingMode.BALANCED.name,
@@ -90,6 +92,12 @@ class DesktopSettingsRepository(
     }
 
     fun setTheme(theme: AppTheme) = update { it.copy(theme = theme.name) }
+
+    fun getArtworkAspectMode(): ArtworkAspectMode =
+        ArtworkAspectMode.fromString(current.artworkAspectMode)
+
+    fun setArtworkAspectMode(mode: ArtworkAspectMode) =
+        update { it.copy(artworkAspectMode = mode.name) }
 
     fun setMusicFolder(path: String) = update { it.copy(musicFolder = path) }
 

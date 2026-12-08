@@ -3,6 +3,7 @@ package com.hyouka.quasarplayer.desktop.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,6 +12,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,10 +38,12 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -52,6 +56,8 @@ import com.hyouka.quasarplayer.data.Track
 import com.hyouka.quasarplayer.desktop.DesktopAudioPlayer
 import com.hyouka.quasarplayer.desktop.DesktopRepeatMode
 import com.hyouka.quasarplayer.desktop.DesktopSettingsData
+import com.hyouka.quasarplayer.ui.artwork.ArtworkAspectHelper
+import com.hyouka.quasarplayer.ui.settings.ArtworkAspectMode
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -74,20 +80,61 @@ fun DesktopPlayingPane(
     val state by audioPlayer.state.collectAsState()
     val track = state.currentTrack
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val isForeground = LocalDesktopForeground.current
+    val artworkAspectMode = remember(settingsData.artworkAspectMode) {
+        ArtworkAspectMode.fromString(settingsData.artworkAspectMode)
+    }
+    val trimHeroLetterbox = artworkAspectMode == ArtworkAspectMode.ADAPTIVE
 
     var isSeeking by remember { mutableStateOf(false) }
     var seekFraction by remember { mutableStateOf(0f) }
     var showTrackMenu by remember { mutableStateOf(false) }
     var preMuteVolume by remember { mutableStateOf(0.85f) }
 
-    // Dynamic ambient glow derived from the currently playing track's artwork
-    val fallbackAccent = MaterialTheme.colorScheme.primary
-    var extractedAccent by remember(track?.artworkPath) {
-        mutableStateOf(DesktopArtworkGlowCache.get(track?.artworkPath))
+    // Freeze artwork rendering targets while window is backgrounded/minimized so zero decode/crop/animation runs
+    var activeArtworkPath by remember { mutableStateOf(track?.artworkPath) }
+    LaunchedEffect(track?.artworkPath, isForeground) {
+        if (isForeground) {
+            activeArtworkPath = track?.artworkPath
+        }
     }
-    LaunchedEffect(track?.artworkPath) {
-        if (!track?.artworkPath.isNullOrBlank()) {
-            extractedAccent = DesktopArtworkGlowCache.extractAccent(track?.artworkPath)
+
+    // Foreground-only hero artwork decode + letterbox trimming
+    var heroBitmap by remember(activeArtworkPath, trimHeroLetterbox) {
+        mutableStateOf(
+            activeArtworkPath?.let { DesktopImageCache.get(it, 512, trimLetterbox = trimHeroLetterbox) }
+        )
+    }
+    LaunchedEffect(activeArtworkPath, trimHeroLetterbox, isForeground) {
+        if (!isForeground) return@LaunchedEffect
+        val path = activeArtworkPath
+        if (path.isNullOrBlank()) {
+            heroBitmap = null
+        } else if (heroBitmap == null) {
+            heroBitmap = DesktopImageCache.load(path, 512, trimLetterbox = trimHeroLetterbox)
+        }
+    }
+
+    val targetAspectRatio = remember(heroBitmap, artworkAspectMode, activeArtworkPath) {
+        val bmp = heroBitmap
+        if (bmp == null || activeArtworkPath.isNullOrBlank()) 1f
+        else ArtworkAspectHelper.computeDisplayAspectRatio(bmp.width, bmp.height, artworkAspectMode)
+    }
+    val animatedAspectRatio by animateFloatAsState(
+        targetValue = targetAspectRatio,
+        animationSpec = tween(durationMillis = 300)
+    )
+
+    // Dynamic ambient glow derived from the currently playing track's artwork (foreground only)
+    val fallbackAccent = MaterialTheme.colorScheme.primary
+    var extractedAccent by remember(activeArtworkPath) {
+        mutableStateOf(DesktopArtworkGlowCache.get(activeArtworkPath))
+    }
+    LaunchedEffect(activeArtworkPath, isForeground) {
+        if (!isForeground) return@LaunchedEffect
+        val path = activeArtworkPath
+        if (!path.isNullOrBlank()) {
+            extractedAccent = DesktopArtworkGlowCache.extractAccent(path)
         } else {
             extractedAccent = null
         }
@@ -104,9 +151,10 @@ fun DesktopPlayingPane(
     val displayedFraction = if (isSeeking) seekFraction else liveFraction
     val displayedPositionMs = if (isSeeking) (seekFraction * duration).toLong() else state.currentPositionMs
 
-    // Sleep timer countdown ticker
+    // Sleep timer countdown ticker (paused while minimized/backgrounded)
     var sleepRemainingMin by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(settingsData.sleepModeEnabled, settingsData.sleepModeEndTimestamp) {
+    LaunchedEffect(settingsData.sleepModeEnabled, settingsData.sleepModeEndTimestamp, isForeground) {
+        if (!isForeground) return@LaunchedEffect
         while (settingsData.sleepModeEnabled && settingsData.sleepModeEndTimestamp > 0L) {
             val leftMs = settingsData.sleepModeEndTimestamp - System.currentTimeMillis()
             sleepRemainingMin = if (leftMs > 0L) (leftMs / 60000L) + 1L else 0L
@@ -307,14 +355,27 @@ fun DesktopPlayingPane(
                     }
                 }
 
-                // Centerpiece: Crossfading Album Art + Track Title & Artist
+                // Centerpiece: Crossfading Adaptive Album Art + Track Title & Artist
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    val artSize = minOf(maxWidth - 20.dp, maxHeight - 104.dp).coerceIn(160.dp, 460.dp)
+                    val maxArtHeight = (maxHeight - 104.dp).coerceIn(160.dp, 420.dp)
+                    val maxArtWidth = if (artworkAspectMode == ArtworkAspectMode.ADAPTIVE) {
+                        (maxWidth - 20.dp).coerceIn(160.dp, 540.dp)
+                    } else {
+                        minOf(maxWidth - 20.dp, maxArtHeight).coerceIn(160.dp, 420.dp)
+                    }
+                    val (fittedW, fittedH) = ArtworkAspectHelper.fitBoxSize(
+                        maxWidth = maxArtWidth.value,
+                        maxHeight = maxArtHeight.value,
+                        aspectRatio = animatedAspectRatio
+                    )
+                    val artW = fittedW.dp
+                    val artH = fittedH.dp
+
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
@@ -323,32 +384,58 @@ fun DesktopPlayingPane(
                         val artBorderColor = if (isDark) Color.White.copy(alpha = 0.11f)
                         else MaterialTheme.colorScheme.outlineVariant
 
+                        // Fixed-height bounding slot keeps Title/Artist/Controls completely stationary across aspect changes
                         Box(
                             modifier = Modifier
-                                .shadow(
-                                    elevation = 22.dp,
-                                    shape = QuasarShapes.Container,
-                                    ambientColor = glowColor.copy(alpha = 0.55f),
-                                    spotColor = glowColor.copy(alpha = 0.45f)
-                                )
-                                .clip(QuasarShapes.Container)
-                                .border(1.dp, artBorderColor, QuasarShapes.Container)
-                                .then(if (track != null) Modifier.handCursor() else Modifier)
-                                .onRightClick { if (track != null) showTrackMenu = true }
-                                .combinedClickable(
-                                    onClick = { if (track != null) onShowInLibrary(track) },
-                                    onLongClick = { if (track != null) showTrackMenu = true }
-                                )
+                                .fillMaxWidth()
+                                .height(maxArtHeight),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Crossfade(
-                                targetState = track?.artworkPath,
-                                animationSpec = tween(durationMillis = 320)
-                            ) { artPath ->
-                                DesktopTrackArt(
-                                    pathOrUrl = artPath,
-                                    size = artSize,
-                                    cornerRadius = QuasarShapes.ContainerRadius
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .size(width = artW, height = artH)
+                                    .shadow(
+                                        elevation = 22.dp,
+                                        shape = QuasarShapes.Container,
+                                        ambientColor = glowColor.copy(alpha = 0.55f),
+                                        spotColor = glowColor.copy(alpha = 0.45f)
+                                    )
+                                    .clip(QuasarShapes.Container)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .border(1.dp, artBorderColor, QuasarShapes.Container)
+                                    .then(if (track != null) Modifier.handCursor() else Modifier)
+                                    .onRightClick { if (track != null) showTrackMenu = true }
+                                    .combinedClickable(
+                                        onClick = { if (track != null) onShowInLibrary(track) },
+                                        onLongClick = { if (track != null) showTrackMenu = true }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Crossfade(
+                                    targetState = activeArtworkPath to heroBitmap,
+                                    animationSpec = tween(durationMillis = 320)
+                                ) { (_, bmp) ->
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp,
+                                            contentDescription = track?.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.MusicNote,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                modifier = Modifier.size((minOf(artW.value, artH.value) * 0.42f).dp.coerceIn(28.dp, 68.dp))
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
 

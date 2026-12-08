@@ -38,6 +38,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.Dimension
+import java.awt.Frame
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 
 private enum class DesktopTab(val label: String) {
     LIBRARY("Library"),
@@ -123,14 +128,6 @@ fun main() = application {
         persistWindowState()
     }
 
-    // Pause UI timeline redraws while minimized so background playback uses near-zero GPU/CPU
-    LaunchedEffect(windowState.isMinimized) {
-        audioPlayer.uiPositionUpdatesEnabled = !windowState.isMinimized
-        if (!windowState.isMinimized) {
-            audioPlayer.syncPositionNow()
-        }
-    }
-
     Window(
         onCloseRequest = {
             persistWindowState()
@@ -168,22 +165,59 @@ fun main() = application {
             window.iconImages = appIconImages
         }
 
-        QuasarDesktopApp(
-            window = window,
-            settingsRepository = settingsRepository,
-            toolManager = toolManager,
-            libraryRepository = libraryRepository,
-            sourceExtractor = sourceExtractor,
-            downloader = downloader,
-            audioPlayer = audioPlayer,
-            syncEngine = syncEngine,
-            onExitApplication = {
-                persistWindowState()
-                syncEngine.stop()
-                audioPlayer.release()
-                exitApplication()
+        // Foreground-only gate: pause artwork decoding, letterbox cropping, glow & UI animations while minimized/hidden
+        var isWindowForeground by remember { mutableStateOf(!windowState.isMinimized) }
+        LaunchedEffect(windowState.isMinimized) {
+            isWindowForeground = !windowState.isMinimized && window.isShowing
+        }
+        DisposableEffect(window) {
+            fun syncForeground() {
+                val iconified = (window.extendedState and Frame.ICONIFIED) != 0
+                isWindowForeground = window.isShowing && !iconified && !windowState.isMinimized
             }
-        )
+            val winListener = object : WindowAdapter() {
+                override fun windowIconified(e: WindowEvent?) { isWindowForeground = false }
+                override fun windowDeiconified(e: WindowEvent?) { syncForeground() }
+                override fun windowActivated(e: WindowEvent?) { syncForeground() }
+            }
+            val compListener = object : ComponentAdapter() {
+                override fun componentHidden(e: ComponentEvent?) { isWindowForeground = false }
+                override fun componentShown(e: ComponentEvent?) { syncForeground() }
+            }
+            window.addWindowListener(winListener)
+            window.addComponentListener(compListener)
+            syncForeground()
+            onDispose {
+                window.removeWindowListener(winListener)
+                window.removeComponentListener(compListener)
+            }
+        }
+
+        LaunchedEffect(isWindowForeground) {
+            audioPlayer.uiPositionUpdatesEnabled = isWindowForeground
+            if (isWindowForeground) {
+                audioPlayer.syncPositionNow()
+            }
+        }
+
+        CompositionLocalProvider(LocalDesktopForeground provides isWindowForeground) {
+            QuasarDesktopApp(
+                window = window,
+                settingsRepository = settingsRepository,
+                toolManager = toolManager,
+                libraryRepository = libraryRepository,
+                sourceExtractor = sourceExtractor,
+                downloader = downloader,
+                audioPlayer = audioPlayer,
+                syncEngine = syncEngine,
+                onExitApplication = {
+                    persistWindowState()
+                    syncEngine.stop()
+                    audioPlayer.release()
+                    exitApplication()
+                }
+            )
+        }
     }
 }
 

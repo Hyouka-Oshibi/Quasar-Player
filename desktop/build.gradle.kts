@@ -58,6 +58,14 @@ compose.desktop {
             "-XX:ReservedCodeCacheSize=48m"
         )
 
+        buildTypes.release.proguard {
+            version.set("7.10.0")
+            isEnabled.set(true)
+            obfuscate.set(true)
+            optimize.set(true)
+            configurationFiles.from(project.file("proguard-rules.pro"))
+        }
+
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Deb)
             packageName = "Quasar Player"
@@ -110,7 +118,12 @@ tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageT
         doLast {
             val isWindows = System.getProperty("os.name").orEmpty().lowercase().contains("win")
             if (!isWindows) return@doLast
-            val msiDir = layout.buildDirectory.dir("compose/binaries/main/msi").get().asFile
+            val msiSubDir = if (name.contains("Release", ignoreCase = true)) {
+                "compose/binaries/main-release/msi"
+            } else {
+                "compose/binaries/main/msi"
+            }
+            val msiDir = layout.buildDirectory.dir(msiSubDir).get().asFile
             val script = File(wixSrcDir, "patch-msi-bitmaps.ps1")
             val dialogBmp = File(wixSrcDir, "QuasarDialog.bmp")
             val bannerBmp = File(wixSrcDir, "QuasarBanner.bmp")
