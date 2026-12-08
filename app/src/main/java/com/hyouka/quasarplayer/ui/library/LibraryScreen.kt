@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.IntentSenderRequest
@@ -23,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ManageSearch
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
@@ -105,7 +107,8 @@ fun LibraryScreen(
     pendingJumpRequest: LibraryJumpRequest? = null,
     onPendingJumpHandled: () -> Unit = {},
     onNavigateToOnlineSearch: (String) -> Unit = {},
-    onNavigateToPlaying: () -> Unit = {}
+    onNavigateToPlaying: () -> Unit = {},
+    isSplitPane: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -378,6 +381,7 @@ fun LibraryScreen(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -960,22 +964,30 @@ fun LibraryScreen(
             playlistForDetailSheet = null
         }
 
-        ModalBottomSheet(
-            onDismissRequest = { saveAndDismiss() },
-            sheetState = rememberModalBottomSheetState(
-                skipPartiallyExpanded = true,
-                confirmValueChange = { !smoothReorderState.isDragging }
-            ),
-            modifier = Modifier.fillMaxHeight()
-        ) {
+        val playlistDetailBody: @Composable (showBackButton: Boolean) -> Unit = { showBackButton ->
             Column(
                 modifier = Modifier.fillMaxSize()
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = if (showBackButton) 8.dp else 24.dp,
+                            end = 16.dp,
+                            top = if (showBackButton) 12.dp else 8.dp,
+                            bottom = 8.dp
+                        ),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (showBackButton) {
+                        IconButton(onClick = { saveAndDismiss() }) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to Playlists"
+                            )
+                        }
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = activePlaylist.name,
@@ -1010,8 +1022,10 @@ fun LibraryScreen(
                             onClick = {
                                 if (playlistTracks.isNotEmpty()) {
                                     playerController.playTrackList(playlistTracks, 0, playlistName = activePlaylist.name)
-                                    saveAndDismiss()
-                                    onNavigateToPlaying()
+                                    if (!isSplitPane) {
+                                        saveAndDismiss()
+                                        onNavigateToPlaying()
+                                    }
                                 } else {
                                     Toast.makeText(context, "Playlist is empty", Toast.LENGTH_SHORT).show()
                                 }
@@ -1204,10 +1218,10 @@ fun LibraryScreen(
                                             .background(rowBgColor)
                                             .combinedClickable(
                                                 onClick = {
-                                                    if (isCurrentTrack) {
+                                                    if (isCurrentTrack && !isSplitPane) {
                                                         saveAndDismiss()
                                                         onNavigateToPlaying()
-                                                    } else {
+                                                    } else if (!isCurrentTrack) {
                                                         val pIndex = playlistTracks.indexOf(pTrack).coerceAtLeast(0)
                                                         playerController.playTrackList(playlistTracks, pIndex, playlistName = activePlaylist.name)
                                                     }
@@ -1339,7 +1353,29 @@ fun LibraryScreen(
                 }
             }
         }
+
+        if (isSplitPane) {
+            BackHandler { saveAndDismiss() }
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                playlistDetailBody(true)
+            }
+        } else {
+            ModalBottomSheet(
+                onDismissRequest = { saveAndDismiss() },
+                sheetState = rememberModalBottomSheetState(
+                    skipPartiallyExpanded = true,
+                    confirmValueChange = { !smoothReorderState.isDragging }
+                ),
+                modifier = Modifier.fillMaxHeight()
+            ) {
+                playlistDetailBody(false)
+            }
         }
+        }
+    }
     }
 
     // Playlist Long-Press Action Sheet

@@ -148,15 +148,11 @@ fun PlayingScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            // Header (Displays playlist name on top if active)
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isShortLandscape = maxWidth >= 540.dp && maxHeight < 520.dp
+        val contentPadding = if (isShortLandscape) 16.dp else 24.dp
+
+        val headerContent: @Composable () -> Unit = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -183,26 +179,16 @@ fun PlayingScreen(
                     )
                 }
             }
+        }
 
-            // Large Album Art Area (Hold to show track options)
-            TrackArt(
-                track = track,
-                modifier = Modifier
-                    .fillMaxWidth(0.85f)
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .combinedClickable(
-                        onClick = {},
-                        onLongClick = { openCurrentTrackSheet() }
-                    ),
-                iconSize = 96.dp
-            )
-
-            // Track Info with Marquee Scrolling Title (Hold name to show track options)
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        val trackInfoContent: @Composable () -> Unit = {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Text(
                     text = track?.title ?: "No Track Selected",
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = if (isShortLandscape) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     modifier = Modifier
@@ -219,11 +205,13 @@ fun PlayingScreen(
                     text = track?.artist ?: "Unknown Artist",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    modifier = Modifier.basicMarquee()
                 )
             }
+        }
 
-            // Seek Bar & Time Display
+        val seekAndTransportContent: @Composable () -> Unit = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 var sliderPosition by remember { mutableFloatStateOf(0f) }
                 var isUserSeeking by remember { mutableStateOf(false) }
@@ -246,7 +234,6 @@ fun PlayingScreen(
 
                 val currentPos = currentPosMs.toFloat()
                 val totalDuration = state.durationMs.coerceAtLeast(1L).toFloat()
-
                 val displayPos = if (isUserSeeking) sliderPosition else currentPos
 
                 Slider(
@@ -278,104 +265,187 @@ fun PlayingScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            }
 
-            // Transport Controls Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Shuffle Button
-                IconButton(onClick = { playerController.toggleShuffle() }) {
-                    Icon(
-                        imageVector = Icons.Default.Shuffle,
-                        contentDescription = "Shuffle",
-                        tint = if (state.shuffleModeEnabled) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Spacer(modifier = Modifier.height(if (isShortLandscape) 8.dp else 16.dp))
 
-                // Skip Previous (Tap = previous / restart, Hold = peek previous, Hold + Swipe Up = play previous)
-                HoldAndSwipeTransportButton(
-                    icon = Icons.Default.SkipPrevious,
-                    contentDescription = "Previous",
-                    hasTrack = state.previousTrack != null,
-                    onTap = { playerController.skipToPrevious() },
-                    onHoldStart = {
-                        lastPeekDirection = PeekDirection.PREVIOUS
-                        lastPeekTrack = state.previousTrack
-                        activePeek = PeekDirection.PREVIOUS
-                        peekDragUpPx = 0f
-                        peekArmed = false
-                    },
-                    onSwipeProgress = { dragUpPx, armed ->
-                        peekDragUpPx = dragUpPx
-                        peekArmed = armed
-                    },
-                    onHoldEnd = { triggeredPlay ->
-                        activePeek = null
-                        peekDragUpPx = 0f
-                        peekArmed = false
-                        if (triggeredPlay) {
-                            playerController.skipToPreviousDirect()
-                        }
-                    }
-                )
-
-                // Play / Pause Floating Action Button
-                FloatingActionButton(
-                    onClick = { playerController.togglePlayPause() },
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                // Transport Controls Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (state.isPlaying) "Pause" else "Play",
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
+                    // Shuffle Button
+                    IconButton(onClick = { playerController.toggleShuffle() }) {
+                        Icon(
+                            imageVector = Icons.Default.Shuffle,
+                            contentDescription = "Shuffle",
+                            tint = if (state.shuffleModeEnabled) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
 
-                // Skip Next (Tap = next, Hold = peek next, Hold + Swipe Up = play next)
-                HoldAndSwipeTransportButton(
-                    icon = Icons.Default.SkipNext,
-                    contentDescription = "Next",
-                    hasTrack = state.nextTrack != null,
-                    onTap = { playerController.skipToNext() },
-                    onHoldStart = {
-                        lastPeekDirection = PeekDirection.NEXT
-                        lastPeekTrack = state.nextTrack
-                        activePeek = PeekDirection.NEXT
-                        peekDragUpPx = 0f
-                        peekArmed = false
-                    },
-                    onSwipeProgress = { dragUpPx, armed ->
-                        peekDragUpPx = dragUpPx
-                        peekArmed = armed
-                    },
-                    onHoldEnd = { triggeredPlay ->
-                        activePeek = null
-                        peekDragUpPx = 0f
-                        peekArmed = false
-                        if (triggeredPlay) {
-                            playerController.skipToNext()
+                    // Skip Previous
+                    HoldAndSwipeTransportButton(
+                        icon = Icons.Default.SkipPrevious,
+                        contentDescription = "Previous",
+                        hasTrack = state.previousTrack != null,
+                        onTap = { playerController.skipToPrevious() },
+                        onHoldStart = {
+                            lastPeekDirection = PeekDirection.PREVIOUS
+                            lastPeekTrack = state.previousTrack
+                            activePeek = PeekDirection.PREVIOUS
+                            peekDragUpPx = 0f
+                            peekArmed = false
+                        },
+                        onSwipeProgress = { dragUpPx, armed ->
+                            peekDragUpPx = dragUpPx
+                            peekArmed = armed
+                        },
+                        onHoldEnd = { triggeredPlay ->
+                            activePeek = null
+                            peekDragUpPx = 0f
+                            peekArmed = false
+                            if (triggeredPlay) {
+                                playerController.skipToPreviousDirect()
+                            }
                         }
-                    }
-                )
+                    )
 
-                // Repeat Button
-                IconButton(onClick = { playerController.toggleRepeatMode() }) {
-                    val (icon, tint) = when (state.repeatMode) {
-                        Player.REPEAT_MODE_ONE -> Pair(Icons.Default.RepeatOne, MaterialTheme.colorScheme.primary)
-                        Player.REPEAT_MODE_ALL -> Pair(Icons.Default.Repeat, MaterialTheme.colorScheme.primary)
-                        else -> Pair(Icons.Default.Repeat, MaterialTheme.colorScheme.onSurfaceVariant)
+                    // Play / Pause FAB
+                    FloatingActionButton(
+                        onClick = { playerController.togglePlayPause() },
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    ) {
+                        Icon(
+                            imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (state.isPlaying) "Pause" else "Play",
+                            modifier = Modifier.size(36.dp)
+                        )
                     }
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = "Repeat",
-                        tint = tint
+
+                    // Skip Next
+                    HoldAndSwipeTransportButton(
+                        icon = Icons.Default.SkipNext,
+                        contentDescription = "Next",
+                        hasTrack = state.nextTrack != null,
+                        onTap = { playerController.skipToNext() },
+                        onHoldStart = {
+                            lastPeekDirection = PeekDirection.NEXT
+                            lastPeekTrack = state.nextTrack
+                            activePeek = PeekDirection.NEXT
+                            peekDragUpPx = 0f
+                            peekArmed = false
+                        },
+                        onSwipeProgress = { dragUpPx, armed ->
+                            peekDragUpPx = dragUpPx
+                            peekArmed = armed
+                        },
+                        onHoldEnd = { triggeredPlay ->
+                            activePeek = null
+                            peekDragUpPx = 0f
+                            peekArmed = false
+                            if (triggeredPlay) {
+                                playerController.skipToNext()
+                            }
+                        }
+                    )
+
+                    // Repeat Button
+                    IconButton(onClick = { playerController.toggleRepeatMode() }) {
+                        val (icon, tint) = when (state.repeatMode) {
+                            Player.REPEAT_MODE_ONE -> Pair(Icons.Default.RepeatOne, MaterialTheme.colorScheme.primary)
+                            Player.REPEAT_MODE_ALL -> Pair(Icons.Default.Repeat, MaterialTheme.colorScheme.primary)
+                            else -> Pair(Icons.Default.Repeat, MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = "Repeat",
+                            tint = tint
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isShortLandscape) {
+            // Landscape Phone / Short Wide Window: Art on left, controls on right
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(contentPadding),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .weight(0.42f)
+                ) {
+                    TrackArt(
+                        track = track,
+                        modifier = Modifier
+                            .fillMaxHeight(0.88f)
+                            .aspectRatio(1f)
+                            .sizeIn(maxWidth = 280.dp, maxHeight = 280.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = { openCurrentTrackSheet() }
+                            ),
+                        iconSize = 72.dp
                     )
                 }
+
+                Column(
+                    modifier = Modifier
+                        .weight(0.58f)
+                        .fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    headerContent()
+                    trackInfoContent()
+                    seekAndTransportContent()
+                }
+            }
+        } else {
+            // Portrait Phone & Tablet Right Pane: Vertical layout with height-safe artwork
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(contentPadding),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                headerContent()
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp)
+                ) {
+                    TrackArt(
+                        track = track,
+                        modifier = Modifier
+                            .sizeIn(maxWidth = 340.dp, maxHeight = 340.dp)
+                            .fillMaxWidth(0.85f)
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = { openCurrentTrackSheet() }
+                            ),
+                        iconSize = 96.dp
+                    )
+                }
+
+                trackInfoContent()
+                Spacer(modifier = Modifier.height(12.dp))
+                seekAndTransportContent()
             }
         }
 

@@ -10,7 +10,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Pause
@@ -368,173 +376,305 @@ private fun AppScaffold(
         }
     }
 
-    LaunchedEffect(targetRoute) {
-        targetRoute?.let { route ->
-            navController.navigate(route) {
-                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                launchSingleTop = true
-                restoreState = true
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isSplitPane = maxWidth >= 840.dp
+        val useNavRail = maxWidth >= 600.dp
+
+        val backStackEntry by navController.currentBackStackEntryAsState()
+        val currentDestination = backStackEntry?.destination
+
+        // If the window expands to 2-pane while the single-pane Playing route was active,
+        // switch the left pane back to Library so Playing isn't duplicated in both panes.
+        LaunchedEffect(isSplitPane, currentDestination?.route) {
+            if (isSplitPane && currentDestination?.route == Destination.Playing.route) {
+                navController.navigate(Destination.Library.route) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
             }
-            onRouteHandled()
         }
-    }
 
-    Scaffold(
-        bottomBar = {
-            NavigationBar {
-                val backStackEntry by navController.currentBackStackEntryAsState()
-                val currentDestination = backStackEntry?.destination
-                val playerState by playerController.state.collectAsState()
-
-                destinations.forEach { dest ->
-                    val isPlayingDest = dest == Destination.Playing
-                    val icon = when (dest) {
-                        Destination.Library -> Icons.Filled.Folder
-                        Destination.Search -> Icons.Filled.Search
-                        Destination.Playing -> if (playerState.isPlaying) Icons.Filled.PlayArrow else Icons.Filled.Pause
-                        Destination.Settings -> Icons.Filled.Settings
+        LaunchedEffect(targetRoute, isSplitPane) {
+            targetRoute?.let { route ->
+                if (!(isSplitPane && route == Destination.Playing.route)) {
+                    navController.navigate(route) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
                     }
-                    val label = if (isPlayingDest) {
-                        if (playerState.isPlaying) "Playing" else "Pausing"
+                }
+                onRouteHandled()
+            }
+        }
+
+        val navHostContent: @Composable (Modifier) -> Unit = { navModifier ->
+            NavHost(
+                navController = navController,
+                startDestination = Destination.Library.route,
+                modifier = navModifier.clipToBounds(),
+                enterTransition = {
+                    val initialIndex = destinations.indexOfFirst { it.route == initialState.destination.route }
+                    val targetIndex = destinations.indexOfFirst { it.route == targetState.destination.route }
+                    if (targetIndex > initialIndex) {
+                        slideInHorizontally(
+                            initialOffsetX = { fullWidth -> fullWidth },
+                            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = tween(220))
                     } else {
-                        dest.label
+                        slideInHorizontally(
+                            initialOffsetX = { fullWidth -> -fullWidth },
+                            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = tween(220))
                     }
-                    val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
-
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = {
-                            navController.navigate(dest.route) {
+                },
+                exitTransition = {
+                    val initialIndex = destinations.indexOfFirst { it.route == initialState.destination.route }
+                    val targetIndex = destinations.indexOfFirst { it.route == targetState.destination.route }
+                    if (targetIndex > initialIndex) {
+                        slideOutHorizontally(
+                            targetOffsetX = { fullWidth -> -fullWidth },
+                            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = tween(220))
+                    } else {
+                        slideOutHorizontally(
+                            targetOffsetX = { fullWidth -> fullWidth },
+                            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = tween(220))
+                    }
+                }
+            ) {
+                composable(Destination.Library.route) {
+                    LibraryScreen(
+                        libraryRepository = libraryRepository,
+                        playerController = playerController,
+                        playlistImporter = playlistImporter,
+                        sourceExtractor = sourceExtractor,
+                        downloader = downloader,
+                        pendingJumpRequest = pendingLibraryJump,
+                        onPendingJumpHandled = { pendingLibraryJump = null },
+                        onNavigateToOnlineSearch = { query ->
+                            libraryRepository.savedSearchQuery = query
+                            navController.navigate(Destination.Search.route) {
                                 popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                                 launchSingleTop = true
                                 restoreState = true
                             }
                         },
-                        icon = { Icon(icon, contentDescription = label) },
-                        label = { Text(label) }
+                        onNavigateToPlaying = {
+                            if (!isSplitPane) {
+                                navController.navigate(Destination.Playing.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            }
+                        },
+                        isSplitPane = isSplitPane
+                    )
+                }
+                composable(Destination.Search.route) {
+                    SearchScreen(
+                        libraryRepository = libraryRepository,
+                        sourceExtractor = sourceExtractor,
+                        downloader = downloader,
+                        playerController = playerController,
+                        playlistImporter = playlistImporter,
+                        onLibraryUpdated = { coroutineScope.launch { libraryRepository.scanLibrary() } },
+                        onShowTrackInLibrary = { trackId ->
+                            navigateToLibrary(LibraryJumpRequest(scrollToTrackId = trackId))
+                        },
+                        onOpenPlaylistsTab = {
+                            navigateToLibrary(LibraryJumpRequest(openPlaylistsTab = true))
+                        }
+                    )
+                }
+                composable(Destination.Playing.route) {
+                    PlayingScreen(
+                        playerController = playerController,
+                        libraryRepository = libraryRepository,
+                        settingsRepository = settingsRepository,
+                        onOpenPlaylist = { playlistName ->
+                            navigateToLibrary(LibraryJumpRequest(playlistName = playlistName))
+                        },
+                        onShowTrackInPlaylist = { playlistName, trackId ->
+                            navigateToLibrary(
+                                LibraryJumpRequest(
+                                    playlistName = playlistName,
+                                    scrollToTrackId = trackId
+                                )
+                            )
+                        },
+                        onShowTrackInLibrary = { trackId ->
+                            navigateToLibrary(
+                                LibraryJumpRequest(
+                                    playlistName = null,
+                                    scrollToTrackId = trackId
+                                )
+                            )
+                        }
+                    )
+                }
+                composable(Destination.Settings.route) {
+                    SettingsScreen(
+                        settingsRepository = settingsRepository,
+                        onRescanLibrary = { coroutineScope.launch { libraryRepository.scanLibrary() } },
+                        onCheckIntegrity = {
+                            var brokenCount = 0
+                            withContext(Dispatchers.IO) {
+                                brokenCount = libraryRepository.checkIntegrity()
+                                libraryRepository.scanLibrary()
+                            }
+                            brokenCount
+                        }
                     )
                 }
             }
         }
-    ) { padding ->
-        NavHost(
-            navController = navController,
-            startDestination = Destination.Library.route,
-            modifier = Modifier
-                .padding(padding)
-                .clipToBounds(),
-            enterTransition = {
-                val initialIndex = destinations.indexOfFirst { it.route == initialState.destination.route }
-                val targetIndex = destinations.indexOfFirst { it.route == targetState.destination.route }
-                if (targetIndex > initialIndex) {
-                    slideInHorizontally(
-                        initialOffsetX = { fullWidth -> fullWidth },
-                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
-                    ) + fadeIn(animationSpec = tween(220))
-                } else {
-                    slideInHorizontally(
-                        initialOffsetX = { fullWidth -> -fullWidth },
-                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
-                    ) + fadeIn(animationSpec = tween(220))
-                }
-            },
-            exitTransition = {
-                val initialIndex = destinations.indexOfFirst { it.route == initialState.destination.route }
-                val targetIndex = destinations.indexOfFirst { it.route == targetState.destination.route }
-                if (targetIndex > initialIndex) {
-                    slideOutHorizontally(
-                        targetOffsetX = { fullWidth -> -fullWidth },
-                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
-                    ) + fadeOut(animationSpec = tween(220))
-                } else {
-                    slideOutHorizontally(
-                        targetOffsetX = { fullWidth -> fullWidth },
-                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
-                    ) + fadeOut(animationSpec = tween(220))
-                }
-            }
-        ) {
-            composable(Destination.Library.route) {
-                LibraryScreen(
-                    libraryRepository = libraryRepository,
-                    playerController = playerController,
-                    playlistImporter = playlistImporter,
-                    sourceExtractor = sourceExtractor,
-                    downloader = downloader,
-                    pendingJumpRequest = pendingLibraryJump,
-                    onPendingJumpHandled = { pendingLibraryJump = null },
-                    onNavigateToOnlineSearch = { query ->
-                        libraryRepository.savedSearchQuery = query
-                        navController.navigate(Destination.Search.route) {
-                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    },
-                    onNavigateToPlaying = {
-                        navController.navigate(Destination.Playing.route) {
-                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    }
-                )
-            }
-            composable(Destination.Search.route) {
-                SearchScreen(
-                    libraryRepository = libraryRepository,
-                    sourceExtractor = sourceExtractor,
-                    downloader = downloader,
-                    playerController = playerController,
-                    playlistImporter = playlistImporter,
-                    onLibraryUpdated = { coroutineScope.launch { libraryRepository.scanLibrary() } },
-                    onShowTrackInLibrary = { trackId ->
-                        navigateToLibrary(LibraryJumpRequest(scrollToTrackId = trackId))
-                    },
-                    onOpenPlaylistsTab = {
-                        navigateToLibrary(LibraryJumpRequest(openPlaylistsTab = true))
-                    }
-                )
-            }
-            composable(Destination.Playing.route) {
-                PlayingScreen(
-                    playerController = playerController,
-                    libraryRepository = libraryRepository,
-                    settingsRepository = settingsRepository,
-                    onOpenPlaylist = { playlistName ->
-                        navigateToLibrary(LibraryJumpRequest(playlistName = playlistName))
-                    },
-                    onShowTrackInPlaylist = { playlistName, trackId ->
-                        navigateToLibrary(
-                            LibraryJumpRequest(
-                                playlistName = playlistName,
-                                scrollToTrackId = trackId
+
+        if (!useNavRail) {
+            // Compact Phone Portrait (< 600dp): Classic 4-tab Bottom NavigationBar
+            Scaffold(
+                bottomBar = {
+                    NavigationBar {
+                        val playerState by playerController.state.collectAsState()
+
+                        destinations.forEach { dest ->
+                            val isPlayingDest = dest == Destination.Playing
+                            val icon = when (dest) {
+                                Destination.Library -> Icons.Filled.Folder
+                                Destination.Search -> Icons.Filled.Search
+                                Destination.Playing -> if (playerState.isPlaying) Icons.Filled.PlayArrow else Icons.Filled.Pause
+                                Destination.Settings -> Icons.Filled.Settings
+                            }
+                            val label = if (isPlayingDest) {
+                                if (playerState.isPlaying) "Playing" else "Pausing"
+                            } else {
+                                dest.label
+                            }
+                            val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
+
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = {
+                                    navController.navigate(dest.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                icon = { Icon(icon, contentDescription = label) },
+                                label = { Text(label) }
                             )
-                        )
-                    },
-                    onShowTrackInLibrary = { trackId ->
-                        navigateToLibrary(
-                            LibraryJumpRequest(
-                                playlistName = null,
-                                scrollToTrackId = trackId
-                            )
-                        )
-                    }
-                )
-            }
-            composable(Destination.Settings.route) {
-                SettingsScreen(
-                    settingsRepository = settingsRepository,
-                    onRescanLibrary = { coroutineScope.launch { libraryRepository.scanLibrary() } },
-                    onCheckIntegrity = { 
-                        var brokenCount = 0
-                        withContext(Dispatchers.IO) {
-                            brokenCount = libraryRepository.checkIntegrity()
-                            libraryRepository.scanLibrary()
                         }
-                        brokenCount
                     }
-                )
+                }
+            ) { padding ->
+                navHostContent(Modifier.padding(padding))
+            }
+        } else {
+            // Medium (600-839dp) & Expanded Tablet (>= 840dp): Left NavigationRail
+            // Expanded snaps into a 2-pane split: Left = Library/Search/Settings, Right = live PlayingScreen
+            val railDestinations = if (isSplitPane) {
+                listOf(Destination.Library, Destination.Search, Destination.Settings)
+            } else {
+                destinations
+            }
+
+            Scaffold { padding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                ) {
+                    NavigationRail {
+                        val playerState by playerController.state.collectAsState()
+                        Spacer(modifier = Modifier.weight(1f))
+                        railDestinations.forEach { dest ->
+                            val isPlayingDest = dest == Destination.Playing
+                            val icon = when (dest) {
+                                Destination.Library -> Icons.Filled.Folder
+                                Destination.Search -> Icons.Filled.Search
+                                Destination.Playing -> if (playerState.isPlaying) Icons.Filled.PlayArrow else Icons.Filled.Pause
+                                Destination.Settings -> Icons.Filled.Settings
+                            }
+                            val label = if (isPlayingDest) {
+                                if (playerState.isPlaying) "Playing" else "Pausing"
+                            } else {
+                                dest.label
+                            }
+                            val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
+
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = {
+                                    navController.navigate(dest.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                },
+                                icon = { Icon(icon, contentDescription = label) },
+                                label = { Text(label) }
+                            )
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+
+                    VerticalDivider()
+
+                    if (isSplitPane) {
+                        Box(
+                            modifier = Modifier
+                                .weight(0.58f)
+                                .fillMaxHeight()
+                        ) {
+                            navHostContent(Modifier.fillMaxSize())
+                        }
+
+                        VerticalDivider()
+
+                        Box(
+                            modifier = Modifier
+                                .weight(0.42f)
+                                .widthIn(min = 320.dp, max = 480.dp)
+                                .fillMaxHeight()
+                        ) {
+                            PlayingScreen(
+                                playerController = playerController,
+                                libraryRepository = libraryRepository,
+                                settingsRepository = settingsRepository,
+                                onOpenPlaylist = { playlistName ->
+                                    navigateToLibrary(LibraryJumpRequest(playlistName = playlistName))
+                                },
+                                onShowTrackInPlaylist = { playlistName, trackId ->
+                                    navigateToLibrary(
+                                        LibraryJumpRequest(
+                                            playlistName = playlistName,
+                                            scrollToTrackId = trackId
+                                        )
+                                    )
+                                },
+                                onShowTrackInLibrary = { trackId ->
+                                    navigateToLibrary(
+                                        LibraryJumpRequest(
+                                            playlistName = null,
+                                            scrollToTrackId = trackId
+                                        )
+                                    )
+                                }
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        ) {
+                            navHostContent(Modifier.fillMaxSize())
+                        }
+                    }
+                }
             }
         }
     }
