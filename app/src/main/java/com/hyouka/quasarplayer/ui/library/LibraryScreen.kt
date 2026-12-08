@@ -162,6 +162,7 @@ fun LibraryScreen(
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var pendingImportPlan by remember { mutableStateOf<PlaylistImportPlan?>(null) }
     var pendingImportName by remember { mutableStateOf("") }
+    var showImportReportDialog by remember { mutableStateOf(false) }
     var pendingConsentTracks by remember { mutableStateOf<List<Track>?>(null) }
 
     val tracksListState = rememberLazyListState()
@@ -723,6 +724,11 @@ fun LibraryScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 8.dp)
+                                .then(
+                                    if (progress.isFinished) {
+                                        Modifier.clickable { showImportReportDialog = true }
+                                    } else Modifier
+                                )
                         ) {
                             Column(
                                 modifier = Modifier
@@ -744,6 +750,7 @@ fun LibraryScreen(
                                         Text(
                                             text = progress.currentLabel,
                                             style = MaterialTheme.typography.bodySmall,
+                                            color = if (progress.isFinished) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSecondaryContainer,
                                             maxLines = 1,
                                             modifier = Modifier.basicMarquee()
                                         )
@@ -776,11 +783,28 @@ fun LibraryScreen(
                         }
                     }
 
+                    if (showImportReportDialog) {
+                        importProgress?.takeIf { it.isFinished }?.let { finishedProgress ->
+                            com.hyouka.quasarplayer.ui.common.ImportReportDialog(
+                                progress = finishedProgress,
+                                onRetryAllFailed = { playlistImporter.retryAllFailed() },
+                                onRetrySingle = { entry -> playlistImporter.retrySingleFailed(entry) },
+                                onOpenPlaylist = { plName ->
+                                    playlists.firstOrNull { it.name.equals(plName, ignoreCase = true) }?.let { target ->
+                                        playlistForDetailSheet = target
+                                    }
+                                },
+                                onDismiss = { showImportReportDialog = false }
+                            )
+                        }
+                    }
+
                     if (playlists.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("No playlists created yet")
                         }
                     } else {
+                        val tracksById = remember(tracks) { tracks.associateBy { it.id } }
                         LazyColumn(
                             state = playlistReorderState.listState,
                             modifier = Modifier
@@ -790,10 +814,11 @@ fun LibraryScreen(
                             itemsIndexed(playlists, key = { _, item -> "${item.name.lowercase()}_${item.uri.orEmpty()}" }) { index, playlist ->
                                 ReorderableItem(playlistReorderState, key = "${playlist.name.lowercase()}_${playlist.uri.orEmpty()}") { isDragging ->
                                     val elevation by animateDpAsState(if (isDragging) 8.dp else 0.dp)
-                                    val playlistTracks = tracks.filter { playlist.trackIds.contains(it.id) }
-                                    val totalDurationMs = playlistTracks.sumOf { it.durationMs }
+                                    val orderedPlaylistTracks = playlist.trackIds.mapNotNull { tracksById[it] }
+                                    val firstTrack = orderedPlaylistTracks.firstOrNull()
+                                    val totalDurationMs = orderedPlaylistTracks.sumOf { it.durationMs }
                                     val durationText = formatPlaylistDuration(totalDurationMs)
-                                    val countAndDuration = if (playlistTracks.isEmpty()) "0 tracks" else "${playlistTracks.size} tracks • $durationText"
+                                    val countAndDuration = if (orderedPlaylistTracks.isEmpty()) "0 tracks" else "${orderedPlaylistTracks.size} tracks • $durationText"
                                     val subtitleText = if (!playlist.author.isNullOrBlank()) {
                                         "by ${playlist.author} • $countAndDuration"
                                     } else {
@@ -823,11 +848,28 @@ fun LibraryScreen(
                                         },
                                         supportingContent = { Text(subtitleText) },
                                         leadingContent = {
-                                            Icon(
-                                                Icons.AutoMirrored.Filled.QueueMusic,
-                                                contentDescription = null,
-                                                tint = if (playlist.isPinned) MaterialTheme.colorScheme.primary else LocalContentColor.current
-                                            )
+                                            if (firstTrack != null) {
+                                                TrackArt(
+                                                    track = firstTrack,
+                                                    modifier = Modifier.size(48.dp),
+                                                    iconSize = 24.dp
+                                                )
+                                            } else {
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                                    modifier = Modifier.size(48.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            Icons.AutoMirrored.Filled.QueueMusic,
+                                                            contentDescription = null,
+                                                            tint = if (playlist.isPinned) MaterialTheme.colorScheme.primary
+                                                            else MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         },
                                         trailingContent = {
                                             if (playlist.isPinned) {
@@ -988,6 +1030,29 @@ fun LibraryScreen(
                             )
                         }
                     }
+                    val firstDetailTrack = playlistTracks.firstOrNull()
+                    if (firstDetailTrack != null) {
+                        TrackArt(
+                            track = firstDetailTrack,
+                            modifier = Modifier.size(56.dp),
+                            iconSize = 26.dp
+                        )
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.size(56.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.QueueMusic,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = activePlaylist.name,
@@ -1892,11 +1957,22 @@ fun LibraryScreen(
                                     Text("Track #$position of $total")
                                 },
                                 leadingContent = {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.QueueMusic,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
+                                    val firstTrack = playlist.trackIds.firstNotNullOfOrNull { tid ->
+                                        tracks.firstOrNull { it.id == tid }
+                                    }
+                                    if (firstTrack != null) {
+                                        TrackArt(
+                                            track = firstTrack,
+                                            modifier = Modifier.size(40.dp),
+                                            iconSize = 20.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.QueueMusic,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 },
                                 colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
                                 modifier = Modifier.clickable {

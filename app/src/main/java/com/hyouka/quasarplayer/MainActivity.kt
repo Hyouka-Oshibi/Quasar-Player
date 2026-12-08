@@ -1,10 +1,16 @@
 package com.hyouka.quasarplayer
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.lifecycleScope
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -14,12 +20,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -48,6 +60,11 @@ import com.hyouka.quasarplayer.data.PlaylistImporter
 import com.hyouka.quasarplayer.playback.PlayerController
 import com.hyouka.quasarplayer.source.Downloader
 import com.hyouka.quasarplayer.source.SourceExtractor
+import com.hyouka.quasarplayer.sync.QuasarSyncEngine
+import com.hyouka.quasarplayer.sync.SyncCommandAction
+import com.hyouka.quasarplayer.sync.SyncHostBridge
+import com.hyouka.quasarplayer.sync.SyncIdentity
+import com.hyouka.quasarplayer.sync.SyncPlaybackSnapshot
 import com.hyouka.quasarplayer.ui.library.LibraryScreen
 import com.hyouka.quasarplayer.ui.playing.PlayingScreen
 import com.hyouka.quasarplayer.ui.search.SearchScreen
@@ -58,6 +75,9 @@ import com.hyouka.quasarplayer.ui.settings.GitHubReleaseInfo
 import com.hyouka.quasarplayer.ui.settings.SettingsRepository
 import com.hyouka.quasarplayer.ui.settings.SettingsScreen
 import com.hyouka.quasarplayer.ui.settings.UpdateCheckResult
+import com.hyouka.quasarplayer.ui.sync.SyncScreen
+import com.hyouka.quasarplayer.ui.theme.QuasarTheme
+import java.util.UUID
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.firstOrNull
@@ -68,6 +88,7 @@ sealed class Destination(val route: String, val label: String) {
     data object Library : Destination("library", "Library")
     data object Search : Destination("search", "Search")
     data object Playing : Destination("playing", "Playing")
+    data object Sync : Destination("sync", "Sync")
     data object Settings : Destination("settings", "Settings")
 }
 
@@ -78,7 +99,7 @@ data class LibraryJumpRequest(
     val openPlaylistsTab: Boolean = false
 )
 
-private val destinations = listOf(Destination.Library, Destination.Search, Destination.Playing, Destination.Settings)
+private val destinations = listOf(Destination.Library, Destination.Search, Destination.Playing, Destination.Sync, Destination.Settings)
 
 class MainActivity : ComponentActivity() {
 
@@ -88,6 +109,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var sourceExtractor: SourceExtractor
     private lateinit var downloader: Downloader
     private lateinit var playlistImporter: PlaylistImporter
+    private lateinit var syncEngine: QuasarSyncEngine
+    private var multicastLock: WifiManager.MulticastLock? = null
     private val pendingRoute = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
     companion object {
@@ -229,6 +252,9 @@ class MainActivity : ComponentActivity() {
         sourceExtractor = SourceExtractor(applicationContext)
         downloader = Downloader(applicationContext, libraryRepository, sourceExtractor, settingsRepository)
         playlistImporter = PlaylistImporter(libraryRepository, sourceExtractor, downloader)
+        syncEngine = createAndroidSyncEngine()
+        acquireWifiMulticastLock()
+        syncEngine.start()
 
         handleIntent(intent)
 
@@ -247,7 +273,27 @@ class MainActivity : ComponentActivity() {
                 AppTheme.SYSTEM -> isSystemInDarkTheme()
             }
 
-            val colorScheme = if (darkTheme) darkColorScheme() else lightColorScheme()
+            DisposableEffect(darkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT
+                        )
+                    },
+                    navigationBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT
+                        )
+                    }
+                )
+                onDispose {}
+            }
 
             RequestPermissionsOnLaunch()
 
@@ -288,7 +334,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            MaterialTheme(colorScheme = colorScheme) {
+            QuasarTheme(darkTheme = darkTheme) {
                 AppScaffold(
                     libraryRepository = libraryRepository,
                     playerController = playerController,
@@ -296,6 +342,7 @@ class MainActivity : ComponentActivity() {
                     sourceExtractor = sourceExtractor,
                     downloader = downloader,
                     playlistImporter = playlistImporter,
+                    syncEngine = syncEngine,
                     pendingRoute = pendingRoute,
                     onRouteHandled = { pendingRoute.value = null }
                 )
@@ -317,7 +364,87 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun createAndroidSyncEngine(): QuasarSyncEngine {
+        val prefs = getSharedPreferences("quasar_sync_prefs", Context.MODE_PRIVATE)
+        val deviceId = prefs.getString("device_id", null)?.takeIf { it.isNotBlank() }
+            ?: UUID.randomUUID().toString().replace("-", "").take(16).also {
+                prefs.edit().putString("device_id", it).apply()
+            }
+        val defaultModel = Build.MODEL?.trim().orEmpty().ifEmpty { "Android Device" }
+        val deviceName = prefs.getString("device_name", null)?.takeIf { it.isNotBlank() }
+            ?: defaultModel.also { prefs.edit().putString("device_name", it).apply() }
+        val groupId = prefs.getString("group_id", null)?.takeIf { it.isNotBlank() }
+        val groupName = prefs.getString("group_name", null)?.takeIf { it.isNotBlank() }
+        val mainHandler = Handler(Looper.getMainLooper())
+
+        return QuasarSyncEngine(
+            initialIdentity = SyncIdentity(
+                deviceId = deviceId,
+                deviceName = deviceName,
+                platform = "ANDROID",
+                groupId = groupId,
+                groupName = groupName
+            ),
+            bridge = object : SyncHostBridge {
+                override fun getPlaybackSnapshot(): SyncPlaybackSnapshot {
+                    val s = playerController.state.value
+                    return SyncPlaybackSnapshot(
+                        isPlaying = s.isPlaying,
+                        trackTitle = s.currentTrack?.title,
+                        trackArtist = s.currentTrack?.artist,
+                        positionMs = s.currentPositionMs,
+                        durationMs = s.durationMs,
+                        shuffleEnabled = s.shuffleModeEnabled,
+                        repeatMode = s.repeatMode,
+                        activePlaylistName = s.activePlaylistName
+                    )
+                }
+
+                override fun executeCommand(action: SyncCommandAction) {
+                    mainHandler.post {
+                        when (action) {
+                            SyncCommandAction.SHUFFLE -> playerController.toggleShuffle()
+                            SyncCommandAction.PREVIOUS -> playerController.skipToPrevious()
+                            SyncCommandAction.PLAY_PAUSE -> playerController.togglePlayPause()
+                            SyncCommandAction.NEXT -> playerController.skipToNext()
+                            SyncCommandAction.REPEAT -> playerController.toggleRepeatMode()
+                            SyncCommandAction.PAUSE -> playerController.pause()
+                        }
+                    }
+                }
+
+                override fun getLocalTracks() = libraryRepository.loadCachedIndex()
+                override fun getLocalPlaylists() = libraryRepository.listPlaylists()
+                override fun readTrackPurl(track: com.hyouka.quasarplayer.data.Track): String? =
+                    libraryRepository.readOpusPurl(track)
+
+                override fun onIdentityChanged(identity: SyncIdentity) {
+                    prefs.edit()
+                        .putString("device_id", identity.deviceId)
+                        .putString("device_name", identity.deviceName)
+                        .putString("group_id", identity.groupId)
+                        .putString("group_name", identity.groupName)
+                        .apply()
+                }
+            }
+        )
+    }
+
+    private fun acquireWifiMulticastLock() {
+        try {
+            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            multicastLock = wifi.createMulticastLock("QuasarSyncLock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {}
+    }
+
     override fun onDestroy() {
+        try { syncEngine.stop() } catch (_: Exception) {}
+        try {
+            if (multicastLock?.isHeld == true) multicastLock?.release()
+        } catch (_: Exception) {}
         playerController.release()
         super.onDestroy()
     }
@@ -359,12 +486,14 @@ private fun AppScaffold(
     sourceExtractor: SourceExtractor,
     downloader: Downloader,
     playlistImporter: PlaylistImporter,
+    syncEngine: QuasarSyncEngine,
     pendingRoute: kotlinx.coroutines.flow.StateFlow<String?>,
     onRouteHandled: () -> Unit
 ) {
     val navController = rememberNavController()
     val coroutineScope = rememberCoroutineScope()
     val targetRoute by pendingRoute.collectAsState()
+    val incomingInvites by syncEngine.incomingInvites.collectAsState()
     var pendingLibraryJump by remember { mutableStateOf<LibraryJumpRequest?>(null) }
 
     val navigateToLibrary: (LibraryJumpRequest) -> Unit = { request ->
@@ -515,6 +644,31 @@ private fun AppScaffold(
                         }
                     )
                 }
+                composable(Destination.Sync.route) {
+                    SyncScreen(
+                        syncEngine = syncEngine,
+                        libraryRepository = libraryRepository,
+                        sourceExtractor = sourceExtractor,
+                        downloader = downloader,
+                        playerController = playerController,
+                        playlistImporter = playlistImporter,
+                        onLibraryUpdated = { coroutineScope.launch { libraryRepository.scanLibrary() } },
+                        onShowTrackInLibrary = { trackId ->
+                            navigateToLibrary(LibraryJumpRequest(scrollToTrackId = trackId))
+                        },
+                        onOpenPlaylistsTab = {
+                            navigateToLibrary(LibraryJumpRequest(openPlaylistsTab = true))
+                        },
+                        onSearchOnline = { query ->
+                            libraryRepository.savedSearchQuery = query
+                            navController.navigate(Destination.Search.route) {
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                    )
+                }
                 composable(Destination.Settings.route) {
                     SettingsScreen(
                         settingsRepository = settingsRepository,
@@ -535,8 +689,12 @@ private fun AppScaffold(
         if (!useNavRail) {
             // Compact Phone Portrait (< 600dp): Classic 4-tab Bottom NavigationBar
             Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
                 bottomBar = {
-                    NavigationBar {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        tonalElevation = 0.dp
+                    ) {
                         val playerState by playerController.state.collectAsState()
 
                         destinations.forEach { dest ->
@@ -545,6 +703,7 @@ private fun AppScaffold(
                                 Destination.Library -> Icons.Filled.Folder
                                 Destination.Search -> Icons.Filled.Search
                                 Destination.Playing -> if (playerState.isPlaying) Icons.Filled.PlayArrow else Icons.Filled.Pause
+                                Destination.Sync -> Icons.Filled.Devices
                                 Destination.Settings -> Icons.Filled.Settings
                             }
                             val label = if (isPlayingDest) {
@@ -563,7 +722,15 @@ private fun AppScaffold(
                                         restoreState = true
                                     }
                                 },
-                                icon = { Icon(icon, contentDescription = label) },
+                                icon = {
+                                    if (dest == Destination.Sync && incomingInvites.isNotEmpty()) {
+                                        BadgedBox(badge = { Badge { Text("${incomingInvites.size}") } }) {
+                                            Icon(icon, contentDescription = label)
+                                        }
+                                    } else {
+                                        Icon(icon, contentDescription = label)
+                                    }
+                                },
                                 label = { Text(label) }
                             )
                         }
@@ -576,18 +743,23 @@ private fun AppScaffold(
             // Medium (600-839dp) & Expanded Tablet (>= 840dp): Left NavigationRail
             // Expanded snaps into a 2-pane split: Left = Library/Search/Settings, Right = live PlayingScreen
             val railDestinations = if (isSplitPane) {
-                listOf(Destination.Library, Destination.Search, Destination.Settings)
+                listOf(Destination.Library, Destination.Search, Destination.Sync, Destination.Settings)
             } else {
                 destinations
             }
 
-            Scaffold { padding ->
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0)
+            ) { padding ->
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
                 ) {
-                    NavigationRail {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
                         val playerState by playerController.state.collectAsState()
                         Spacer(modifier = Modifier.weight(1f))
                         railDestinations.forEach { dest ->
@@ -596,6 +768,7 @@ private fun AppScaffold(
                                 Destination.Library -> Icons.Filled.Folder
                                 Destination.Search -> Icons.Filled.Search
                                 Destination.Playing -> if (playerState.isPlaying) Icons.Filled.PlayArrow else Icons.Filled.Pause
+                                Destination.Sync -> Icons.Filled.Devices
                                 Destination.Settings -> Icons.Filled.Settings
                             }
                             val label = if (isPlayingDest) {
@@ -614,25 +787,34 @@ private fun AppScaffold(
                                         restoreState = true
                                     }
                                 },
-                                icon = { Icon(icon, contentDescription = label) },
+                                icon = {
+                                    if (dest == Destination.Sync && incomingInvites.isNotEmpty()) {
+                                        BadgedBox(badge = { Badge { Text("${incomingInvites.size}") } }) {
+                                            Icon(icon, contentDescription = label)
+                                        }
+                                    } else {
+                                        Icon(icon, contentDescription = label)
+                                    }
+                                },
                                 label = { Text(label) }
                             )
                         }
                         Spacer(modifier = Modifier.weight(1f))
                     }
 
-                    VerticalDivider()
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
 
                     if (isSplitPane) {
                         Box(
                             modifier = Modifier
                                 .weight(0.58f)
                                 .fillMaxHeight()
+                                .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Vertical))
                         ) {
                             navHostContent(Modifier.fillMaxSize())
                         }
 
-                        VerticalDivider()
+                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
 
                         Box(
                             modifier = Modifier
@@ -662,7 +844,8 @@ private fun AppScaffold(
                                             scrollToTrackId = trackId
                                         )
                                     )
-                                }
+                                },
+                                applyVerticalSystemBarPadding = true
                             )
                         }
                     } else {
@@ -670,6 +853,7 @@ private fun AppScaffold(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Vertical + WindowInsetsSides.End))
                         ) {
                             navHostContent(Modifier.fillMaxSize())
                         }

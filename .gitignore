@@ -10,11 +10,16 @@
 .DS_Store
 /build
 /app/build
+/desktop/build
+/shared/build
 /captures
 .externalNativeBuild
 .cxx
 .kotlin
 
-# APKs and Keystores
+# APKs, Desktop Installers and Keystores
 *.apk
+*.msi
+*.dmg
+*.deb
 *.keystore

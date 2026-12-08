@@ -1,0 +1,86 @@
+package com.hyouka.quasarplayer.desktop
+
+import com.hyouka.quasarplayer.data.Playlist
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class DesktopLibraryAndUpdateTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun stableTrackIdIsDeterministicAndCaseInsensitive() {
+        val id1 = DesktopLibraryRepository.generateStableIdFromName("Song Title [dQw4w9WgXcQ].opus")
+        val id2 = DesktopLibraryRepository.generateStableIdFromName("  song title [dqw4w9wgxcq].opus ")
+        assertEquals(12, id1.length)
+        assertEquals(id1, id2)
+    }
+
+    @Test
+    fun playlistM3uRoundTripPreservesAuthorNotePinningAndOrder() {
+        val dataDir = tempFolder.newFolder("data")
+        val musicDir = tempFolder.newFolder("music")
+        val settings = DesktopSettingsRepository(File(dataDir, "settings.json"))
+        settings.setMusicFolder(musicDir.absolutePath)
+        val tools = DesktopToolManager(File(dataDir, "bin"))
+        val repo = DesktopLibraryRepository(settings, tools)
+
+        val pl = Playlist(
+            name = "Late Night Vibes",
+            created = System.currentTimeMillis(),
+            trackIds = mutableListOf("aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"),
+            author = "Hyouka",
+            note = "Chill synthwave set"
+        )
+        repo.savePlaylist(pl)
+        repo.setPlaylistPinned(pl.name, true)
+
+        val loaded = repo.listPlaylists()
+        assertEquals(1, loaded.size)
+        val first = loaded.first()
+        assertEquals("Late Night Vibes", first.name)
+        assertEquals("Hyouka", first.author)
+        assertEquals("Chill synthwave set", first.note)
+        assertTrue(first.isPinned)
+        assertEquals(listOf("aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"), first.trackIds)
+    }
+
+    @Test
+    fun semverComparisonWorksForDesktopReleases() {
+        assertTrue(DesktopUpdateChecker.isRemoteNewer("0.10.0", "v0.10.1"))
+        assertTrue(DesktopUpdateChecker.isRemoteNewer("0.10.0", "1.0.0"))
+        assertFalse(DesktopUpdateChecker.isRemoteNewer("0.10.0", "0.10.0"))
+        assertFalse(DesktopUpdateChecker.isRemoteNewer("0.10.0", "0.9.7"))
+    }
+
+    @Test
+    fun updaterSelectsCorrectInstallerAssetPerOs() {
+        val assets = listOf(
+            DesktopReleaseAsset("QuasarPlayer-v0.10.0.apk", "https://example.com/a.apk", 10),
+            DesktopReleaseAsset("QuasarPlayer-v0.10.0-windows-x64.msi", "https://example.com/w.msi", 20),
+            DesktopReleaseAsset("QuasarPlayer-v0.10.0-macos-arm64.dmg", "https://example.com/ma.dmg", 30),
+            DesktopReleaseAsset("QuasarPlayer-v0.10.0-macos-x64.dmg", "https://example.com/mx.dmg", 30),
+            DesktopReleaseAsset("QuasarPlayer-v0.10.0-linux-x64.deb", "https://example.com/l.deb", 40)
+        )
+        assertEquals(
+            "QuasarPlayer-v0.10.0-windows-x64.msi",
+            DesktopUpdateChecker.selectAssetForCurrentOs(assets, "Windows 11", "amd64")?.name
+        )
+        assertEquals(
+            "QuasarPlayer-v0.10.0-macos-arm64.dmg",
+            DesktopUpdateChecker.selectAssetForCurrentOs(assets, "Mac OS X", "aarch64")?.name
+        )
+        assertEquals(
+            "QuasarPlayer-v0.10.0-macos-x64.dmg",
+            DesktopUpdateChecker.selectAssetForCurrentOs(assets, "Mac OS X", "x86_64")?.name
+        )
+        assertEquals(
+            "QuasarPlayer-v0.10.0-linux-x64.deb",
+            DesktopUpdateChecker.selectAssetForCurrentOs(assets, "Linux", "amd64")?.name
+        )
+    }
+}

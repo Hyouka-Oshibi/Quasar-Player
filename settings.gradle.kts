@@ -14,4 +14,8 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "QuasarPlayer"
-include(":app")
+include(":shared")
+if (providers.gradleProperty("desktopOnly").orNull != "true") {
+    include(":app")
+}
+include(":desktop")

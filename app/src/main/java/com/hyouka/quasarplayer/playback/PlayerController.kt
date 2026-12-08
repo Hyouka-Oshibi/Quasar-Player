@@ -239,8 +239,9 @@ class PlayerController(
             val metadataBuilder = MediaMetadata.Builder()
                 .setTitle(track.title)
                 .setArtist(track.artist ?: "Unknown Artist")
-            if (!track.artworkPath.isNullOrBlank()) {
-                val artFile = File(track.artworkPath)
+            val artPath = track.artworkPath
+            if (!artPath.isNullOrBlank()) {
+                val artFile = File(artPath)
                 if (artFile.exists() && artFile.length() > 0) {
                     metadataBuilder.setArtworkUri(Uri.fromFile(artFile))
                 }

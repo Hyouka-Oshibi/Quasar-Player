@@ -5,13 +5,6 @@ package com.hyouka.quasarplayer.playback
  */
 object QueueOrderHelper {
 
-    /**
-     * Computes the target index for ExoPlayer's `moveMediaItem(existingIndex, targetIndex)`
-     * so that the moved track lands immediately after [currentIndex].
-     *
-     * ExoPlayer's `moveMediaItem(from, to)` removes `from` first (shifting indices > `from` down by 1)
-     * and inserts the item at `to`.
-     */
     fun moveTargetIndexLinear(currentIndex: Int, existingIndex: Int): Int {
         return if (existingIndex < currentIndex) {
             currentIndex
@@ -20,10 +13,6 @@ object QueueOrderHelper {
         }
     }
 
-    /**
-     * Moves [existingIndex] inside [currentOrder] so it plays immediately after [currentIndex].
-     * Preserves the relative order of all other tracks in the shuffle sequence.
-     */
     fun moveToNextInShuffleOrder(
         currentOrder: List<Int>,
         currentIndex: Int,
@@ -41,10 +30,6 @@ object QueueOrderHelper {
         return mutable
     }
 
-    /**
-     * Inserts a newly appended track at [newIndex] immediately after [currentIndex]
-     * inside [currentOrder] without disturbing any other shuffled positions.
-     */
     fun insertNextInShuffleOrder(
         currentOrder: List<Int>,
         currentIndex: Int,

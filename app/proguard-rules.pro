@@ -1,5 +1,6 @@
 -keep class com.hyouka.quasarplayer.data.** { *; }
 -keep class com.hyouka.quasarplayer.source.** { *; }
+-keep class com.hyouka.quasarplayer.sync.** { *; }
 -keep class androidx.media3.** { *; }
 -keep class com.yausername.youtubedl_android.** { *; }
 -keep class com.yausername.ffmpeg.** { *; }

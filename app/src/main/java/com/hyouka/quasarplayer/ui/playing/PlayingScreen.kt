@@ -37,7 +37,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -76,7 +81,8 @@ fun PlayingScreen(
     settingsRepository: SettingsRepository? = null,
     onOpenPlaylist: ((String) -> Unit)? = null,
     onShowTrackInPlaylist: ((playlistName: String, trackId: String) -> Unit)? = null,
-    onShowTrackInLibrary: ((trackId: String) -> Unit)? = null
+    onShowTrackInLibrary: ((trackId: String) -> Unit)? = null,
+    applyVerticalSystemBarPadding: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -148,7 +154,33 @@ fun PlayingScreen(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val glowPrimary = MaterialTheme.colorScheme.primary
+    val isDarkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind {
+                val center = Offset(size.width * 0.5f, size.height * 0.36f)
+                val radius = maxOf(size.width, size.height) * 0.65f
+                val peak = when {
+                    track == null -> if (isDarkSurface) 0.10f else 0.05f
+                    state.isPlaying -> if (isDarkSurface) 0.22f else 0.12f
+                    else -> if (isDarkSurface) 0.14f else 0.07f
+                }
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            glowPrimary.copy(alpha = peak),
+                            glowPrimary.copy(alpha = peak * 0.3f),
+                            Color.Transparent
+                        ),
+                        center = center,
+                        radius = radius
+                    )
+                )
+            }
+    ) {
         val isShortLandscape = maxWidth >= 540.dp && maxHeight < 520.dp
         val contentPadding = if (isShortLandscape) 16.dp else 24.dp
 
@@ -368,11 +400,18 @@ fun PlayingScreen(
             }
         }
 
+        val systemBarInsetsModifier = if (applyVerticalSystemBarPadding) {
+            Modifier.windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Vertical + WindowInsetsSides.End))
+        } else {
+            Modifier
+        }
+
         if (isShortLandscape) {
             // Landscape Phone / Short Wide Window: Art on left, controls on right
             Row(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(systemBarInsetsModifier)
                     .padding(contentPadding),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(24.dp)
@@ -415,6 +454,7 @@ fun PlayingScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(systemBarInsetsModifier)
                     .padding(contentPadding),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween

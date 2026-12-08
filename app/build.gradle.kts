@@ -12,8 +12,8 @@ android {
         applicationId = "com.hyouka.quasarplayer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "0.9.7"
+        versionCode = 18
+        versionName = "0.10.0"
         ndk {
             abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
         }
@@ -75,6 +75,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":shared"))
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("androidx.activity:activity-compose:1.10.1")

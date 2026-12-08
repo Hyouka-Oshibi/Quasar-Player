@@ -496,8 +496,9 @@ class LibraryRepository(private val context: Context, private val settingsReposi
         val trackUris = tracks.map { it.uri }.toSet()
 
         for (track in tracks) {
-            if (!track.artworkPath.isNullOrEmpty()) {
-                val artFile = File(track.artworkPath)
+            val artPath = track.artworkPath
+            if (!artPath.isNullOrEmpty()) {
+                val artFile = File(artPath)
                 if (artFile.exists()) artFile.delete()
             }
             val defaultArt = File(context.filesDir, "artworks/${track.id}.jpg")
@@ -806,9 +807,10 @@ class LibraryRepository(private val context: Context, private val settingsReposi
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
                 "QuasarPlayer/playlists"
             ).apply { mkdirs() }
+            val playlistUriStr = playlist.uri
             val oldFile = when {
-                !playlist.uri.isNullOrEmpty() && (playlist.uri.startsWith("file://") || playlist.uri.startsWith("/")) -> {
-                    File(playlist.uri.toUri().path ?: playlist.uri)
+                !playlistUriStr.isNullOrEmpty() && (playlistUriStr.startsWith("file://") || playlistUriStr.startsWith("/")) -> {
+                    File(playlistUriStr.toUri().path ?: playlistUriStr)
                 }
                 else -> File(pDirFile, "$oldSanitized.m3u")
             }
@@ -830,8 +832,9 @@ class LibraryRepository(private val context: Context, private val settingsReposi
             }
         } else {
             var oldDoc: DocumentFile? = null
-            if (!playlist.uri.isNullOrEmpty()) {
-                val uri = playlist.uri.toUri()
+            val existingPlaylistUri = playlist.uri
+            if (!existingPlaylistUri.isNullOrEmpty()) {
+                val uri = existingPlaylistUri.toUri()
                 if (uri.scheme == "content") {
                     val doc = DocumentFile.fromSingleUri(context, uri)
                     if (doc != null && doc.exists()) oldDoc = doc
@@ -927,10 +930,11 @@ class LibraryRepository(private val context: Context, private val settingsReposi
         val targetFileName = "$sanitizedName.m3u"
         
         var file = pDir.findFile(targetFileName)
-        if (file == null && !playlist.uri.isNullOrEmpty()) {
-            val uri = playlist.uri.toUri()
-            if (uri.scheme == "file" || playlist.uri.startsWith("/")) {
-                val f = File(uri.path ?: playlist.uri)
+        val savePlaylistUri = playlist.uri
+        if (file == null && !savePlaylistUri.isNullOrEmpty()) {
+            val uri = savePlaylistUri.toUri()
+            if (uri.scheme == "file" || savePlaylistUri.startsWith("/")) {
+                val f = File(uri.path ?: savePlaylistUri)
                 if (f.exists()) file = DocumentFile.fromFile(f)
             } else if (uri.scheme == "content") {
                 val doc = DocumentFile.fromSingleUri(context, uri)
@@ -1007,15 +1011,16 @@ class LibraryRepository(private val context: Context, private val settingsReposi
     }
 
     fun deletePlaylist(playlist: Playlist) {
-        if (!playlist.uri.isNullOrEmpty()) {
-            val uri = playlist.uri.toUri()
+        val delUri = playlist.uri
+        if (!delUri.isNullOrEmpty()) {
+            val uri = delUri.toUri()
             try {
-                if (uri.scheme == "file" || playlist.uri.startsWith("/")) {
-                    val path = uri.path ?: playlist.uri
+                if (uri.scheme == "file" || delUri.startsWith("/")) {
+                    val path = uri.path ?: delUri
                     val f = File(path)
                     if (f.exists()) f.delete()
                 } else if (uri.scheme == "content") {
-                    if (DocumentFile.isDocumentUri(context, uri) || playlist.uri.contains("document")) {
+                    if (DocumentFile.isDocumentUri(context, uri) || delUri.contains("document")) {
                         DocumentFile.fromSingleUri(context, uri)?.delete()
                     } else {
                         context.contentResolver.delete(uri, null, null)

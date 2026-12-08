@@ -369,9 +369,10 @@ fun SharedSongDetectedDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(text = local.title, style = MaterialTheme.typography.titleSmall)
-                        if (!local.artist.isNullOrBlank()) {
+                        val localArtist = local.artist
+                        if (!localArtist.isNullOrBlank()) {
                             Text(
-                                text = local.artist,
+                                text = localArtist,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -694,6 +695,241 @@ fun ImportPlaylistPreviewDialog(
             TextButton(onClick = onDismiss) {
                 Text("Cancel")
             }
+        }
+    )
+}
+
+/**
+ * Clickable report shown after a playlist import finishes: lists imported songs and failed tracks
+ * with one-tap retry (individual or Retry All Failed).
+ */
+@Composable
+fun ImportReportDialog(
+    progress: PlaylistImportProgress,
+    onRetryAllFailed: () -> Unit,
+    onRetrySingle: (FailedImportEntry) -> Unit,
+    onOpenPlaylist: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text("Import Summary")
+                Text(
+                    text = "\"${progress.playlistName}\"",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    modifier = Modifier.basicMarquee()
+                )
+            }
+        },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AssistChip(
+                        onClick = {},
+                        label = { Text("Imported (${progress.importedEntries.size})") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    )
+                    if (progress.failedEntries.isNotEmpty()) {
+                        AssistChip(
+                            onClick = {},
+                            label = {
+                                Text(
+                                    "Failed (${progress.failedEntries.size})",
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
+                    }
+                }
+
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier.heightIn(max = 340.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (progress.failedEntries.isNotEmpty()) {
+                        item(key = "header_failed") {
+                            Text(
+                                text = "Failed to import (${progress.failedEntries.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        items(
+                            count = progress.failedEntries.size,
+                            key = { idx -> "fail_${progress.failedEntries[idx].slotIndex}" }
+                        ) { idx ->
+                            val entry = progress.failedEntries[idx]
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.displayTitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            modifier = Modifier.basicMarquee()
+                                        )
+                                        Text(
+                                            text = entry.reason,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                                            maxLines = 1
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onRetrySingle(entry); onDismiss() },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Refresh,
+                                            contentDescription = "Retry",
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (progress.importedEntries.isNotEmpty()) {
+                        item(key = "header_ok") {
+                            Text(
+                                text = "Imported (${progress.importedEntries.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = if (progress.failedEntries.isNotEmpty()) 6.dp else 0.dp)
+                            )
+                        }
+                        items(
+                            count = progress.importedEntries.size,
+                            key = { idx -> "ok_${progress.importedEntries[idx].slotIndex}_${progress.importedEntries[idx].trackId}" }
+                        ) { idx ->
+                            val entry = progress.importedEntries[idx]
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            modifier = Modifier.basicMarquee()
+                                        )
+                                        Text(
+                                            text = "${entry.artist ?: "Unknown Artist"} • ${if (entry.wasAlreadyLocal) "Already in library" else "Downloaded"}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (progress.skippedLocalEntries.isNotEmpty()) {
+                        item(key = "header_skip") {
+                            Text(
+                                text = "Local-only skipped (${progress.skippedLocalEntries.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                        items(
+                            count = progress.skippedLocalEntries.size,
+                            key = { idx -> "skip_${progress.skippedLocalEntries[idx].slotIndex}" }
+                        ) { idx ->
+                            val entry = progress.skippedLocalEntries[idx]
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                    Text(entry.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                                    Text(
+                                        text = "${entry.artist ?: "Unknown Artist"} • No online download link",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (progress.playlistName.isNotBlank()) {
+                    OutlinedButton(onClick = { onOpenPlaylist(progress.playlistName); onDismiss() }) {
+                        Text("Open")
+                    }
+                }
+                if (progress.failedEntries.isNotEmpty()) {
+                    Button(onClick = { onRetryAllFailed(); onDismiss() }) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Retry (${progress.failedEntries.size})")
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
         }
     )
 }

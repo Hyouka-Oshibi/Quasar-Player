@@ -153,8 +153,9 @@ class Downloader(
             }
 
             val candidateUrls = mutableListOf<String>()
-            if (!streamInfo.thumbnailUrl.isNullOrBlank()) {
-                candidateUrls.add(streamInfo.thumbnailUrl)
+            val thumbUrlInitial = streamInfo.thumbnailUrl
+            if (!thumbUrlInitial.isNullOrBlank()) {
+                candidateUrls.add(thumbUrlInitial)
             }
             val ytMatch = Regex("(?:v=|\\/|shorts\\/)([A-Za-z0-9_-]{11})").find(streamInfo.webpageUrl)
             if (ytMatch != null) {
