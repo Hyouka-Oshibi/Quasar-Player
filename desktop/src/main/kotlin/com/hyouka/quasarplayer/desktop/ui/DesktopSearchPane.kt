@@ -31,7 +31,9 @@ import com.hyouka.quasarplayer.desktop.DesktopSourceExtractor
 import com.hyouka.quasarplayer.desktop.DesktopToolManager
 import com.hyouka.quasarplayer.source.SearchResult
 import com.hyouka.quasarplayer.source.SourceType
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun DesktopSearchPane(
@@ -61,6 +63,17 @@ fun DesktopSearchPane(
     var isSearching by remember { mutableStateOf(false) }
     var previewLoadingId by remember { mutableStateOf<String?>(null) }
     var activePreviewId by remember { mutableStateOf<String?>(null) }
+
+    // Source keys (stored ids or the filename [id] bracket) of downloaded tracks,
+    // for downloaded-state indicators on search results.
+    var downloadedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var downloadedRefreshTick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(results, downloadedRefreshTick) {
+        downloadedKeys = withContext(Dispatchers.IO) {
+            PlaylistShareCodec.downloadedSourceKeys(libraryRepository.loadCachedIndex())
+        }
+    }
 
     LaunchedEffect(playerState.previewPlayingUrl) {
         if (playerState.previewPlayingUrl == null) {
@@ -362,6 +375,7 @@ fun DesktopSearchPane(
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
                 items(results, key = { "${it.source.name}:${it.id}" }) { item ->
+                    val isDownloaded = PlaylistShareCodec.isAlreadyDownloaded(item, downloadedKeys)
                     val isPreviewing = activePreviewId == item.id && playerState.previewPlayingUrl != null
                     val isLoadingPreview = previewLoadingId == item.id
                     val interactionSource = remember { MutableInteractionSource() }
@@ -447,23 +461,35 @@ fun DesktopSearchPane(
                                 }
                             }
 
-                            // Download Button
-                            FilledIconButton(
-                                shape = QuasarShapes.Control,
-                                modifier = Modifier.size(42.dp).handCursor(),
-                                onClick = {
-                                    scope.launch {
-                                        val res = downloader.downloadAudio(item)
-                                        if (res.isSuccess) {
-                                            onTrackDownloaded()
-                                            onShowMessage("Downloaded \"${res.getOrThrow().title}\"")
-                                        } else {
-                                            onShowMessage("Download failed: ${res.exceptionOrNull()?.message}")
+                            // Download Button / downloaded state
+                            if (isDownloaded) {
+                                Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = "Downloaded",
+                                        modifier = Modifier.size(24.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            } else {
+                                FilledIconButton(
+                                    shape = QuasarShapes.Control,
+                                    modifier = Modifier.size(42.dp).handCursor(),
+                                    onClick = {
+                                        scope.launch {
+                                            val res = downloader.downloadAudio(item)
+                                            if (res.isSuccess) {
+                                                downloadedRefreshTick++
+                                                onTrackDownloaded()
+                                                onShowMessage("Downloaded \"${res.getOrThrow().title}\"")
+                                            } else {
+                                                onShowMessage("Download failed: ${res.exceptionOrNull()?.message}")
+                                            }
                                         }
                                     }
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = "Download Opus")
                                 }
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = "Download Opus")
                             }
                         }
                     }

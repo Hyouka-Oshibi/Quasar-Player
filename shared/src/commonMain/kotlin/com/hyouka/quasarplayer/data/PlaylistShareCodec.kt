@@ -1,5 +1,6 @@
 package com.hyouka.quasarplayer.data
 
+import com.hyouka.quasarplayer.source.SearchResult
 import com.hyouka.quasarplayer.source.SourceType
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -411,6 +412,85 @@ object PlaylistShareCodec {
         }
 
         return ExtractedTrackSource()
+    }
+
+    /**
+     * Lookup keys for every track in [libraryTracks] that carries a source identity, used to mark
+     * search results as "already downloaded". Keys are checked independently (no IO, no Opus purl scan):
+     * stored sourceType/sourceId/sourceUrl fields, the `[video/track id]` bracket in the filename that
+     * every downloader writes (`Title [dQw4w9WgXcQ].opus`, SC ids are numeric), and normalized URLs.
+     * Format: `YOUTUBE:<videoId>`, `SOUNDCLOUD:<numericId>`, `URL:<normalizedUrl>`.
+     */
+    fun downloadedSourceKeys(libraryTracks: List<Track>): Set<String> {
+        val keys = mutableSetOf<String>()
+
+        fun addSourceKey(type: SourceType?, rawId: String?) {
+            val id = rawId?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            // Infer from id shape when the stored type is missing (11-char YouTube ids and
+            // 5–10 digit SoundCloud ids can't overlap in practice for downloaded tracks).
+            val resolvedType = type
+                ?: if (ytIdRegex.matches(id)) SourceType.YOUTUBE
+                else if (normalizeSoundCloudNumericId(id) != null) SourceType.SOUNDCLOUD
+                else return
+            keys += "${resolvedType.name}:$id"
+            // SoundCloud ids also arrive as double form ("123456789.0") from some extractors.
+            if (resolvedType == SourceType.SOUNDCLOUD) {
+                normalizeSoundCloudNumericId(id)?.let { keys += "${resolvedType.name}:$it" }
+            }
+        }
+
+        fun addUrlKey(url: String?) {
+            val cleanUrl = url?.trim()?.takeIf { it.isNotEmpty() } ?: return
+            keys += "URL:${normalizeUrl(cleanUrl)}"
+            extractYouTubeIdFromUrl(cleanUrl)?.let { keys += "${SourceType.YOUTUBE.name}:$it" }
+        }
+
+        for (track in libraryTracks) {
+            // Stored fields (saved by every downloader) and the filename bracket are independent
+            // sources: a rescan can lose one (e.g. Android scan restores fields only from the JSON
+            // index) while the other still identifies the track.
+            val storedType = when (track.sourceType?.uppercase()) {
+                "YOUTUBE" -> SourceType.YOUTUBE
+                "SOUNDCLOUD" -> SourceType.SOUNDCLOUD
+                else -> null
+            }
+            addSourceKey(storedType, track.sourceId)
+            addUrlKey(track.sourceUrl)
+
+            val fromFilename = extractSourceFromFilename(extractFilename(track.uri))
+            addSourceKey(fromFilename.sourceType, fromFilename.sourceId)
+            addUrlKey(fromFilename.sourceUrl)
+
+            // Combined extraction also synthesizes a canonical YouTube URL from stored type+id.
+            val extracted = extractTrackSource(track)
+            addSourceKey(extracted.sourceType, extracted.sourceId)
+            addUrlKey(extracted.sourceUrl)
+        }
+        return keys
+    }
+
+    /**
+     * True when [result] is already in the library, per [downloadedSourceKeys]: exact source id
+     * match first (SearchResult.id is the YouTube videoId / SoundCloud numeric track id — the same
+     * value stored in the filename bracket), then normalized webpage URL (covers SoundCloud tracks
+     * whose numeric id could not be resolved when downloaded). Never matches on title alone.
+     */
+    fun isAlreadyDownloaded(result: SearchResult, downloadedKeys: Set<String>): Boolean {
+        if (downloadedKeys.isEmpty()) return false
+
+        val id = result.id.trim()
+        if (id.isNotEmpty()) {
+            if ("${result.source.name}:$id" in downloadedKeys) return true
+            if (result.source == SourceType.SOUNDCLOUD) {
+                normalizeSoundCloudNumericId(id)?.let { normalized ->
+                    if ("${result.source.name}:$normalized" in downloadedKeys) return true
+                }
+            }
+        }
+        extractYouTubeIdFromUrl(result.webpageUrl)?.let { ytId ->
+            if ("${SourceType.YOUTUBE.name}:$ytId" in downloadedKeys) return true
+        }
+        return "URL:${normalizeUrl(result.webpageUrl)}" in downloadedKeys
     }
 
     fun extractSourceFromFilename(filename: String): ExtractedTrackSource {

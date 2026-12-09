@@ -8,6 +8,7 @@ import com.hyouka.quasarplayer.ui.artwork.ArtworkAspectHelper
 import com.hyouka.quasarplayer.ui.settings.ArtworkAspectMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -207,5 +208,86 @@ class SharedCommonTest {
         )
         val picked = com.hyouka.quasarplayer.data.ExternalPlaylistParser.pickBestYouTubeMatch(candidates, "Nightcall", "Kavinsky", 258L)
         assertEquals("good1", picked?.id)
+    }
+
+    @Test
+    fun downloadedBadgeMatchesByStoredIdFilenameSafUriAndSoundCloudUrl() {
+        fun ytResult(id: String, title: String = "Song", url: String = "https://www.youtube.com/watch?v=$id") =
+            com.hyouka.quasarplayer.source.SearchResult(
+                id = id, title = title, uploader = "Artist", durationMs = 1000L,
+                thumbnailUrl = null, source = com.hyouka.quasarplayer.source.SourceType.YOUTUBE, webpageUrl = url
+            )
+
+        fun scResult(id: String, url: String) =
+            com.hyouka.quasarplayer.source.SearchResult(
+                id = id, title = "SC Song", uploader = "Artist", durationMs = 1000L,
+                thumbnailUrl = null, source = com.hyouka.quasarplayer.source.SourceType.SOUNDCLOUD, webpageUrl = url
+            )
+
+        val library = listOf(
+            // Downloaded via app: stored fields + filename bracket.
+            Track(
+                id = "t1", uri = "/music/Stored Song [dQw4w9WgXcQ].opus", title = "Stored Song",
+                sourceType = "YOUTUBE", sourceId = "dQw4w9WgXcQ",
+                sourceUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            ),
+            // Index lost (e.g. cleared app data): only the filename bracket identifies it.
+            Track(id = "t2", uri = "/music/Filename Only [aqz-KE-bpKQ].opus", title = "Filename Only"),
+            // Android SAF document uri: filename is percent-encoded inside the document id.
+            Track(
+                id = "t3",
+                uri = "content://com.android.externalstorage.documents/document/primary%3AMusic%2FQuasarPlayer%2FSaf%20Song%20%5BjNQXAC9IVRw%5D.opus",
+                title = "Saf Song"
+            ),
+            // SoundCloud by numeric filename bracket.
+            Track(id = "t4", uri = "/music/SC Song [123456789].opus", title = "SC Song"),
+            // SoundCloud secret link: numeric id never resolved, only the permalink URL is stored.
+            Track(
+                id = "t5", uri = "/music/Secret SC [-99999].opus", title = "Secret SC",
+                sourceType = "SOUNDCLOUD", sourceId = "-99999",
+                sourceUrl = "https://soundcloud.com/artist/secret-track/s-AbCdE"
+            ),
+            // Plain local file: no source identity at all.
+            Track(id = "t6", uri = "/music/My Local Demo.mp3", title = "My Local Demo")
+        )
+        val keys = PlaylistShareCodec.downloadedSourceKeys(library)
+
+        assertTrue(PlaylistShareCodec.isAlreadyDownloaded(ytResult("dQw4w9WgXcQ"), keys))
+        assertTrue(PlaylistShareCodec.isAlreadyDownloaded(ytResult("aqz-KE-bpKQ"), keys))
+        assertTrue(PlaylistShareCodec.isAlreadyDownloaded(ytResult("jNQXAC9IVRw"), keys))
+        // Canonical id only in the webpage URL (short link), not in SearchResult.id.
+        assertTrue(
+            PlaylistShareCodec.isAlreadyDownloaded(
+                ytResult(id = "whatever0", url = "https://youtu.be/dQw4w9WgXcQ"), keys
+            )
+        )
+        assertTrue(
+            PlaylistShareCodec.isAlreadyDownloaded(
+                scResult("123456789", "https://soundcloud.com/someone/sc-song"), keys
+            )
+        )
+        // SoundCloud id in double form ("123456789.0") still matches the numeric filename id.
+        assertTrue(
+            PlaylistShareCodec.isAlreadyDownloaded(
+                scResult("123456789.0", "https://soundcloud.com/someone/sc-song"), keys
+            )
+        )
+        // Permalink URL match when the numeric id could not be resolved at download time.
+        assertTrue(
+            PlaylistShareCodec.isAlreadyDownloaded(
+                scResult("-99999", "https://soundcloud.com/artist/secret-track/s-AbCdE"), keys
+            )
+        )
+
+        // Same title/artist but a different video is NOT a match — never match on title alone.
+        assertFalse(
+            PlaylistShareCodec.isAlreadyDownloaded(ytResult("ZZZZZZZZZZZ", title = "Stored Song"), keys)
+        )
+        assertFalse(
+            PlaylistShareCodec.isAlreadyDownloaded(
+                scResult("555555555", "https://soundcloud.com/someone/other-track"), keys
+            )
+        )
+        assertFalse(PlaylistShareCodec.isAlreadyDownloaded(ytResult("dQw4w9WgXcQ"), emptySet()))
     }
 }

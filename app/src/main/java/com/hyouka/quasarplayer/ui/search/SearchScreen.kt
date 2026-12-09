@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Search
@@ -79,6 +80,17 @@ fun SearchScreen(
     var isFetchingExternalPlaylist by remember { mutableStateOf(false) }
     var existingPlaylists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
     val activeDownloads by downloader.activeDownloads.collectAsState()
+
+    // Source keys (YouTube videoId / SoundCloud track id from stored fields or the filename
+    // bracket) of everything already in the library, for downloaded-state indicators on results.
+    var downloadedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var downloadedRefreshTick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(searchResults, downloadedRefreshTick) {
+        downloadedKeys = withContext(Dispatchers.IO) {
+            PlaylistShareCodec.downloadedSourceKeys(libraryRepository.loadCachedIndex())
+        }
+    }
 
     // Sync search query changes from other screens
     LaunchedEffect(libraryRepository.savedSearchQuery) {
@@ -374,6 +386,7 @@ fun SearchScreen(
                 contentPadding = PaddingValues(bottom = 8.dp)
             ) {
                 items(searchResults) { result ->
+                    val isDownloaded = PlaylistShareCodec.isAlreadyDownloaded(result, downloadedKeys)
                     ListItem(
                         headlineContent = {
                             Text(
@@ -396,17 +409,29 @@ fun SearchScreen(
                             )
                         },
                         trailingContent = {
-                            IconButton(
-                                onClick = {
-                                    Toast.makeText(context, "Downloading ${result.title}", Toast.LENGTH_SHORT).show()
-                                    downloader.enqueueDownload(result) { success ->
-                                        if (success) {
-                                            onLibraryUpdated()
+                            if (isDownloaded) {
+                                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = "Downloaded",
+                                        modifier = Modifier.size(24.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = {
+                                        Toast.makeText(context, "Downloading ${result.title}", Toast.LENGTH_SHORT).show()
+                                        downloader.enqueueDownload(result) { success ->
+                                            if (success) {
+                                                downloadedRefreshTick++
+                                                onLibraryUpdated()
+                                            }
                                         }
                                     }
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = "Download Immediately")
                                 }
-                            ) {
-                                Icon(Icons.Default.Download, contentDescription = "Download Immediately")
                             }
                         },
                         modifier = Modifier.clickable {
@@ -430,6 +455,7 @@ fun SearchScreen(
                 Toast.makeText(context, "Started download for ${searchRes.title}", Toast.LENGTH_SHORT).show()
                 downloader.enqueueDownload(searchRes) { success ->
                     if (success) {
+                        downloadedRefreshTick++
                         onLibraryUpdated()
                     } else {
                         Toast.makeText(context, "Download failed", Toast.LENGTH_SHORT).show()

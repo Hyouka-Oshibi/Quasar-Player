@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
@@ -41,6 +42,12 @@ fun IosSearchScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var detectedSharedPlaylist by remember { mutableStateOf<SharedPlaylist?>(null) }
     var detectedSharedTrack by remember { mutableStateOf<SharedTrack?>(null) }
+
+    // Source keys (stored ids or the filename [id] bracket) of downloaded tracks,
+    // for downloaded-state indicators on search results.
+    val downloadedKeys = remember(state.tracks) {
+        PlaylistShareCodec.downloadedSourceKeys(state.tracks)
+    }
 
     fun performSearch(queryToSearch: String, sourceToSearch: SourceType) {
         val trimmed = queryToSearch.trim()
@@ -270,6 +277,7 @@ fun IosSearchScreen(
                 contentPadding = PaddingValues(bottom = 8.dp)
             ) {
                 items(searchResults, key = { it.id }) { result ->
+                    val isDownloaded = PlaylistShareCodec.isAlreadyDownloaded(result, downloadedKeys)
                     ListItem(
                         headlineContent = {
                             Text(
@@ -293,11 +301,22 @@ fun IosSearchScreen(
                             )
                         },
                         trailingContent = {
-                            IconButton(onClick = { actions.downloadResult(result) }) {
-                                Icon(Icons.Default.Download, contentDescription = "Download Immediately")
+                            if (isDownloaded) {
+                                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = "Downloaded",
+                                        modifier = Modifier.size(24.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            } else {
+                                IconButton(onClick = { actions.downloadResult(result) }) {
+                                    Icon(Icons.Default.Download, contentDescription = "Download Immediately")
+                                }
                             }
                         },
-                        modifier = Modifier.clickable {
+                        modifier = Modifier.clickable(enabled = !isDownloaded) {
                             actions.downloadResult(result)
                         }
                     )
