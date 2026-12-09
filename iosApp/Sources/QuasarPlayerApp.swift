@@ -313,7 +313,7 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
         }
     }
 
-    nonisolated func copyToClipboard(text: String) {
+    nonisolated func doCopyToClipboard(text: String) {
         Task { @MainActor in
             UIPasteboard.general.string = text
         }
