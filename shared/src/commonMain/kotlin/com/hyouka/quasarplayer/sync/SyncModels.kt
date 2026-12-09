@@ -2,7 +2,9 @@ package com.hyouka.quasarplayer.sync
 
 import com.hyouka.quasarplayer.data.Playlist
 import com.hyouka.quasarplayer.data.Track
+import kotlinx.serialization.Serializable
 
+@Serializable
 enum class SyncCommandAction {
     SHUFFLE,
     PREVIOUS,
@@ -12,6 +14,7 @@ enum class SyncCommandAction {
     PAUSE
 }
 
+@Serializable
 data class SyncPlaybackSnapshot(
     val isPlaying: Boolean = false,
     val trackTitle: String? = null,
@@ -23,6 +26,7 @@ data class SyncPlaybackSnapshot(
     val activePlaylistName: String? = null
 )
 
+@Serializable
 data class SyncIdentity(
     val deviceId: String,
     val deviceName: String,
@@ -31,6 +35,7 @@ data class SyncIdentity(
     val groupName: String? = null
 )
 
+@Serializable
 data class SyncPeer(
     val deviceId: String,
     val deviceName: String,
@@ -43,6 +48,7 @@ data class SyncPeer(
     val lastSeenMs: Long = 0L
 )
 
+@Serializable
 data class SyncGroupInvite(
     val groupId: String,
     val groupName: String,
@@ -53,6 +59,7 @@ data class SyncGroupInvite(
     val receivedAtMs: Long = 0L
 )
 
+@Serializable
 data class SyncRemoteTrack(
     val id: String,
     val title: String,
@@ -62,6 +69,7 @@ data class SyncRemoteTrack(
     val isDownloadable: Boolean
 )
 
+@Serializable
 data class SyncRemotePlaylist(
     val name: String,
     val author: String?,
@@ -71,6 +79,7 @@ data class SyncRemotePlaylist(
     val shareCode: String
 )
 
+@Serializable
 data class SyncRemoteLibrary(
     val deviceId: String,
     val deviceName: String,

@@ -1,5 +1,8 @@
 package com.hyouka.quasarplayer.data
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 data class Track(
     val id: String,
     val uri: String,

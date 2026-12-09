@@ -1,5 +1,8 @@
 package com.hyouka.quasarplayer.data
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 data class Playlist(
     val name: String,
     val created: Long,

@@ -3,6 +3,7 @@ package com.hyouka.quasarplayer.desktop
 import com.hyouka.quasarplayer.data.Playlist
 import com.hyouka.quasarplayer.data.PlaylistShareCodec
 import com.hyouka.quasarplayer.data.Track
+import com.hyouka.quasarplayer.data.extractPurlFromOpusStream
 import com.hyouka.quasarplayer.source.SearchResult
 import com.hyouka.quasarplayer.source.SourceType
 import com.squareup.moshi.Moshi
