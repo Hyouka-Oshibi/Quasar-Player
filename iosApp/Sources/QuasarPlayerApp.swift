@@ -10,12 +10,27 @@ struct QuasarPlayerApp: App {
 
     var body: some Scene {
         WindowGroup {
-            QuasarComposeContainer(bridge: bridge)
-                .ignoresSafeArea(.all)
-                .preferredColorScheme(bridge.settings.preferredColorScheme)
-                .onChange(of: scenePhase) { newPhase in
-                    bridge.setForeground(newPhase == .active)
-                }
+            ZStack {
+                rootBackdropColor
+                    .ignoresSafeArea(.all)
+                QuasarComposeContainer(bridge: bridge)
+                    .ignoresSafeArea(.all)
+            }
+            .preferredColorScheme(bridge.settings.preferredColorScheme)
+            .onChange(of: scenePhase) { newPhase in
+                bridge.setForeground(newPhase == .active)
+            }
+        }
+    }
+
+    private var rootBackdropColor: Color {
+        switch bridge.settings.theme {
+        case .dark:
+            return Color(red: 11.0 / 255.0, green: 10.0 / 255.0, blue: 20.0 / 255.0)
+        case .light:
+            return Color(red: 251.0 / 255.0, green: 248.0 / 255.0, blue: 255.0 / 255.0)
+        default:
+            return Color(uiColor: .systemBackground)
         }
     }
 }
@@ -247,11 +262,20 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
     }
 
     nonisolated func setSleepTimerMinutes(minutes: Int32) {
-        Task { @MainActor in settings.setSleepTimer(minutes: Int(minutes)) }
+        Task { @MainActor in
+            settings.setSleepTimer(minutes: Int(minutes))
+            sync.notifyLocalSleepModeChanged(
+                enabled: settings.sleepModeEnabled,
+                endTimestampMs: settings.sleepModeEndTimestamp
+            )
+        }
     }
 
     nonisolated func clearSleepTimer() {
-        Task { @MainActor in settings.clearSleepTimer() }
+        Task { @MainActor in
+            settings.clearSleepTimer()
+            sync.notifyLocalSleepModeChanged(enabled: false, endTimestampMs: 0)
+        }
     }
 
     nonisolated func syncScanNow() {
@@ -316,6 +340,28 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
     nonisolated func doCopyToClipboard(text: String) {
         Task { @MainActor in
             UIPasteboard.general.string = text
+        }
+    }
+
+    nonisolated func updateYtdlp(onDone: @escaping (String) -> Void) {
+        Task { @MainActor in
+            let msg = await downloader.updateYtdlp()
+            onDone(msg)
+        }
+    }
+
+    nonisolated func checkAppUpdate(onResult: @escaping (IosAppReleaseInfo?, String) -> Void) {
+        Task { @MainActor in
+            let (release, status) = await IosUpdateChecker.checkLatestRelease()
+            onResult(release, status)
+        }
+    }
+
+    nonisolated func openExternalUrl(url: String) {
+        Task { @MainActor in
+            if let parsed = URL(string: url) {
+                await UIApplication.shared.open(parsed)
+            }
         }
     }
 }

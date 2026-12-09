@@ -27,12 +27,23 @@ data class SyncPlaybackSnapshot(
 )
 
 @Serializable
+data class SyncSleepState(
+    val enabled: Boolean = false,
+    val endTimestampMs: Long = 0L,
+    val revision: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    val updatedByDeviceId: String = "",
+    val sourceJoinedAtMs: Long = 0L
+)
+
+@Serializable
 data class SyncIdentity(
     val deviceId: String,
     val deviceName: String,
-    val platform: String, // "WINDOWS", "MACOS", "LINUX", "ANDROID"
+    val platform: String, // "WINDOWS", "MACOS", "LINUX", "ANDROID", "IOS"
     val groupId: String? = null,
-    val groupName: String? = null
+    val groupName: String? = null,
+    val groupJoinedAtMs: Long = 0L
 )
 
 @Serializable
@@ -44,7 +55,9 @@ data class SyncPeer(
     val port: Int,
     val groupId: String? = null,
     val groupName: String? = null,
+    val groupJoinedAtMs: Long = 0L,
     val playback: SyncPlaybackSnapshot = SyncPlaybackSnapshot(),
+    val sleep: SyncSleepState = SyncSleepState(),
     val lastSeenMs: Long = 0L
 )
 
@@ -94,4 +107,7 @@ interface SyncHostBridge {
     fun getLocalPlaylists(): List<Playlist>
     fun readTrackPurl(track: Track): String?
     fun onIdentityChanged(identity: SyncIdentity)
+    fun getSleepEnabled(): Boolean = false
+    fun getSleepEndTimestampMs(): Long = 0L
+    fun applySyncedSleepState(enabled: Boolean, endTimestampMs: Long) {}
 }

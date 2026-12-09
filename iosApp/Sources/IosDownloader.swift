@@ -30,7 +30,124 @@ final class IosDownloader: ObservableObject {
 
     init(library: IosLibraryStore) {
         self.library = library
+        Self.configureCustomPackagesIfInstalled()
         Task { await refreshVersion() }
+    }
+
+    private static var writablePackagesDir: URL {
+        let fm = FileManager.default
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return appSupport
+            .appendingPathComponent("QuasarPlayer", isDirectory: true)
+            .appendingPathComponent("ytdlp-packages", isDirectory: true)
+    }
+
+    /// Points ytdlp-apple at our writable pure-Python overlay if an updated yt-dlp wheel was installed.
+    static func configureCustomPackagesIfInstalled() {
+        let dir = writablePackagesDir
+        let fm = FileManager.default
+        let hasShim = fm.fileExists(atPath: dir.appendingPathComponent("ytdlp_apple/__init__.py").path)
+        let hasYtdlp = fm.fileExists(atPath: dir.appendingPathComponent("yt_dlp/__init__.py").path)
+        if hasShim && hasYtdlp {
+            setenv("YTDLP_APPLE_PACKAGES", dir.path, 1)
+        }
+    }
+
+    private static func findBundledPackagesDir() -> URL? {
+        let fm = FileManager.default
+        let bundleName = "ytdlp-apple_YTDLP.bundle"
+        let roots: [URL?] = [Bundle.main.resourceURL, Bundle.main.bundleURL, Bundle.main.executableURL?.deletingLastPathComponent()]
+        for root in roots.compactMap({ $0 }) {
+            let b = root.appendingPathComponent(bundleName)
+            for sub in ["python-packages", "Contents/Resources/python-packages"] {
+                let candidate = b.appendingPathComponent(sub)
+                if fm.fileExists(atPath: candidate.appendingPathComponent("ytdlp_apple/__init__.py").path) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Downloads the latest pure-Python yt-dlp wheel from PyPI and installs it into our writable
+    /// `YTDLP_APPLE_PACKAGES` overlay so the next app launch runs the updated extractors.
+    func updateYtdlp() async -> String {
+        let currentInstalled = ytdlpVersion
+        let destDir = Self.writablePackagesDir
+        let bundledDir = Self.findBundledPackagesDir()
+
+        return await Task.detached(priority: .userInitiated) {
+            do {
+                let metaUrl = URL(string: "https://pypi.org/pypi/yt-dlp/json")!
+                var metaReq = URLRequest(url: metaUrl)
+                metaReq.timeoutInterval = 20
+                metaReq.setValue("QuasarPlayer-iOS", forHTTPHeaderField: "User-Agent")
+                let (metaData, metaResp) = try await URLSession.shared.data(for: metaReq)
+                let code = (metaResp as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200...299).contains(code),
+                      let root = try JSONSerialization.jsonObject(with: metaData) as? [String: Any],
+                      let info = root["info"] as? [String: Any],
+                      let latestVersion = info["version"] as? String,
+                      let urls = root["urls"] as? [[String: Any]] else {
+                    return "Failed to fetch yt-dlp release info (HTTP \(code))"
+                }
+
+                let installedShort = currentInstalled.components(separatedBy: " ").first ?? currentInstalled
+                if !installedShort.isEmpty &&
+                    installedShort != "Loading..." &&
+                    !IosUpdateChecker.isRemoteNewer(local: installedShort, remote: latestVersion) {
+                    return "Already up to date (\(installedShort))"
+                }
+
+                guard let wheelUrlStr = urls.first(where: { ($0["packagetype"] as? String) == "bdist_wheel" })?["url"] as? String,
+                      let wheelUrl = URL(string: wheelUrlStr) else {
+                    return "Could not find pure-Python yt-dlp wheel"
+                }
+
+                var wheelReq = URLRequest(url: wheelUrl)
+                wheelReq.timeoutInterval = 60
+                wheelReq.setValue("QuasarPlayer-iOS", forHTTPHeaderField: "User-Agent")
+                let (wheelData, wheelResp) = try await URLSession.shared.data(for: wheelReq)
+                let wCode = (wheelResp as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200...299).contains(wCode), !wheelData.isEmpty else {
+                    return "Wheel download failed (HTTP \(wCode))"
+                }
+
+                let fm = FileManager.default
+                let stagingDir = destDir.deletingLastPathComponent().appendingPathComponent("ytdlp-packages-staging", isDirectory: true)
+                if fm.fileExists(atPath: stagingDir.path) {
+                    try fm.removeItem(at: stagingDir)
+                }
+                if let src = bundledDir {
+                    try fm.createDirectory(at: stagingDir.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.copyItem(at: src, to: stagingDir)
+                } else if fm.fileExists(atPath: destDir.path) {
+                    try fm.copyItem(at: destDir, to: stagingDir)
+                } else {
+                    return "Bundled yt-dlp runtime not found"
+                }
+
+                // Replace yt_dlp/ inside staging with freshly extracted wheel
+                let stagedYtdlp = stagingDir.appendingPathComponent("yt_dlp", isDirectory: true)
+                if fm.fileExists(atPath: stagedYtdlp.path) {
+                    try fm.removeItem(at: stagedYtdlp)
+                }
+                let count = try MinimalWheelExtractor.extractPrefix("yt_dlp/", from: wheelData, to: stagingDir)
+                guard count > 10 else {
+                    try? fm.removeItem(at: stagingDir)
+                    return "Downloaded wheel appeared incomplete"
+                }
+
+                if fm.fileExists(atPath: destDir.path) {
+                    try fm.removeItem(at: destDir)
+                }
+                try fm.moveItem(at: stagingDir, to: destDir)
+                setenv("YTDLP_APPLE_PACKAGES", destDir.path, 1)
+                return "Updated yt-dlp to \(latestVersion) — restart app to apply"
+            } catch {
+                return "Update failed: \(error.localizedDescription)"
+            }
+        }.value
     }
 
     func refreshVersion() async {

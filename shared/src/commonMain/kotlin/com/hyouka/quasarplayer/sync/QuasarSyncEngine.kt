@@ -34,7 +34,17 @@ private data class UdpBeaconPayload(
     val httpPort: Int,
     val groupId: String? = null,
     val groupName: String? = null,
-    val playback: SyncPlaybackSnapshot = SyncPlaybackSnapshot()
+    val groupJoinedAtMs: Long = 0L,
+    val playback: SyncPlaybackSnapshot = SyncPlaybackSnapshot(),
+    val sleep: SyncSleepState = SyncSleepState()
+)
+
+@Serializable
+private data class SleepSyncPayload(
+    val groupId: String,
+    val fromDeviceId: String,
+    val fromGroupJoinedAtMs: Long = 0L,
+    val sleep: SyncSleepState
 )
 
 @Serializable
@@ -84,6 +94,116 @@ class QuasarSyncEngine(
         fun detectLocalIpAddress(): String = detectPlatformLocalIpAddress()
 
         fun detectDefaultDesktopName(): String = detectPlatformDefaultDeviceName()
+
+        /**
+         * Pure deterministic conflict resolver for Group Sleep Mode Sync:
+         * 1. Explicit post-join changes (`revision > 0`) always propagate across the group
+         *    (higher revision wins; tie-break by `updatedAtMs`, then `updatedByDeviceId`).
+         * 2. If a brand-new member joins AFTER the group previously turned sleep mode OFF,
+         *    and that new member has an active sleep timer, the group adopts it (bumping revision).
+         * 3. On initial join (`revision == 0` on both):
+         *    - If only one device has an active sleep timer, all devices adopt it.
+         *    - If multiple devices have sleep mode ON, the one that joined the group first
+         *      (`smaller groupJoinedAtMs`) wins.
+         *
+         * Returns the new local [SyncSleepState] if local should change (or bump revision),
+         * or `null` if local already holds the winning state.
+         */
+        fun resolveGroupSleepState(
+            local: SyncSleepState,
+            peer: SyncSleepState,
+            localJoinedAtMs: Long,
+            peerJoinedAtMs: Long,
+            localDeviceId: String,
+            peerDeviceId: String,
+            nowMs: Long
+        ): SyncSleepState? {
+            val localActive = local.enabled && local.endTimestampMs > nowMs
+            val peerActive = peer.enabled && peer.endTimestampMs > nowMs
+            val localOriginJoined = if (local.sourceJoinedAtMs > 0L) local.sourceJoinedAtMs else localJoinedAtMs
+            val peerOriginJoined = if (peer.sourceJoinedAtMs > 0L) peer.sourceJoinedAtMs else peerJoinedAtMs
+
+            // Case 1: Peer has a strictly newer explicit group edit
+            if (peer.revision > local.revision) {
+                if (!peerActive && localActive && local.revision == 0L && localJoinedAtMs > peer.updatedAtMs) {
+                    // Local just joined AFTER the group turned sleep off, and local has an active sleep timer
+                    return SyncSleepState(
+                        enabled = true,
+                        endTimestampMs = local.endTimestampMs,
+                        revision = peer.revision + 1L,
+                        updatedAtMs = nowMs,
+                        updatedByDeviceId = localDeviceId,
+                        sourceJoinedAtMs = localOriginJoined
+                    )
+                }
+                val adopted = peer.copy(
+                    enabled = peerActive,
+                    endTimestampMs = if (peerActive) peer.endTimestampMs else 0L,
+                    sourceJoinedAtMs = peerOriginJoined
+                )
+                return if (adopted == local) null else adopted
+            }
+
+            // Case 2: Local has a strictly newer explicit group edit
+            if (local.revision > peer.revision) {
+                if (!localActive && peerActive && peer.revision == 0L && peerJoinedAtMs > local.updatedAtMs) {
+                    // Peer just joined AFTER the group turned sleep off, and peer has an active sleep timer
+                    return SyncSleepState(
+                        enabled = true,
+                        endTimestampMs = peer.endTimestampMs,
+                        revision = local.revision + 1L,
+                        updatedAtMs = nowMs,
+                        updatedByDeviceId = peerDeviceId,
+                        sourceJoinedAtMs = peerOriginJoined
+                    )
+                }
+                return null
+            }
+
+            // Case 3: Equal revisions
+            if (peer.revision > 0L) {
+                // Tie-break simultaneous explicit group edits
+                val peerWins = peer.updatedAtMs > local.updatedAtMs ||
+                    (peer.updatedAtMs == local.updatedAtMs && peer.updatedByDeviceId > local.updatedByDeviceId)
+                if (!peerWins) return null
+                val adopted = peer.copy(
+                    enabled = peerActive,
+                    endTimestampMs = if (peerActive) peer.endTimestampMs else 0L,
+                    sourceJoinedAtMs = peerOriginJoined
+                )
+                return if (adopted == local) null else adopted
+            }
+
+            // Case 4: Both at revision 0 (initial join / pre-group sleep states)
+            if (!peerActive) return null
+            if (!localActive) {
+                return SyncSleepState(
+                    enabled = true,
+                    endTimestampMs = peer.endTimestampMs,
+                    revision = 0L,
+                    updatedAtMs = peer.updatedAtMs,
+                    updatedByDeviceId = peer.updatedByDeviceId,
+                    sourceJoinedAtMs = peerOriginJoined
+                )
+            }
+
+            // Both have active sleep mode ON -> device that joined the group first wins!
+            val peerJoinedEarlier = peerOriginJoined > 0L && (
+                localOriginJoined <= 0L ||
+                    peerOriginJoined < localOriginJoined ||
+                    (peerOriginJoined == localOriginJoined && peerDeviceId < localDeviceId)
+                )
+            if (!peerJoinedEarlier) return null
+            val adopted = SyncSleepState(
+                enabled = true,
+                endTimestampMs = peer.endTimestampMs,
+                revision = 0L,
+                updatedAtMs = peer.updatedAtMs,
+                updatedByDeviceId = peer.updatedByDeviceId,
+                sourceJoinedAtMs = peerOriginJoined
+            )
+            return if (adopted == local) null else adopted
+        }
     }
 
     private val json = Json {
@@ -114,6 +234,9 @@ class QuasarSyncEngine(
     private val _isRunning = MutableStateFlow(false)
     val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
 
+    private val _sleepState = MutableStateFlow(SyncSleepState())
+    val sleepState: StateFlow<SyncSleepState> = _sleepState.asStateFlow()
+
     val boundHttpPort: Int
         get() = platformServer.boundHttpPort.takeIf { it > 0 } ?: preferredHttpPort
 
@@ -124,6 +247,7 @@ class QuasarSyncEngine(
         if (_isRunning.value) return
         _isRunning.value = true
         _localIp.value = detectLocalIpAddress()
+        refreshLocalSleepFromBridge()
 
         val engineScope = CoroutineScope(SupervisorJob() + ioDispatcher)
         scope = engineScope
@@ -187,11 +311,14 @@ class QuasarSyncEngine(
 
     fun createGroup(name: String) {
         val clean = name.trim().take(40).ifEmpty { "${_identity.value.deviceName}'s Group" }
+        val now = syncCurrentTimeMillis()
         val updated = _identity.value.copy(
             groupId = syncRandomId(12),
-            groupName = clean
+            groupName = clean,
+            groupJoinedAtMs = now
         )
         _identity.value = updated
+        resetLocalSleepForNewGroup(now)
         bridge.onIdentityChanged(updated)
         scanNow()
     }
@@ -207,10 +334,126 @@ class QuasarSyncEngine(
     }
 
     fun leaveGroup() {
-        val updated = _identity.value.copy(groupId = null, groupName = null)
+        val updated = _identity.value.copy(groupId = null, groupName = null, groupJoinedAtMs = 0L)
         _identity.value = updated
+        resetLocalSleepForNewGroup(0L)
         bridge.onIdentityChanged(updated)
         scanNow()
+    }
+
+    /**
+     * Called by the host platform whenever the local user turns Sleep Mode on/off or changes its end time.
+     * Idempotent: ignores values that already match the current synced sleep state so applying a
+     * remote sleep update never creates an echo loop.
+     */
+    fun notifyLocalSleepModeChanged(enabled: Boolean, endTimestampMs: Long) {
+        val now = syncCurrentTimeMillis()
+        val effectiveEnabled = enabled && endTimestampMs > now
+        val effectiveEnd = if (effectiveEnabled) endTimestampMs else 0L
+        val prev = _sleepState.value
+        if (prev.enabled == effectiveEnabled && prev.endTimestampMs == effectiveEnd) {
+            return
+        }
+        val cur = _identity.value
+        val inGroup = !cur.groupId.isNullOrBlank()
+        val nextRevision = if (inGroup) prev.revision + 1L else 0L
+        val next = SyncSleepState(
+            enabled = effectiveEnabled,
+            endTimestampMs = effectiveEnd,
+            revision = nextRevision,
+            updatedAtMs = now,
+            updatedByDeviceId = cur.deviceId,
+            sourceJoinedAtMs = if (inGroup) cur.groupJoinedAtMs else 0L
+        )
+        _sleepState.value = next
+        if (inGroup) {
+            broadcastSleepStateToGroup(next)
+        }
+    }
+
+    private fun refreshLocalSleepFromBridge() {
+        val now = syncCurrentTimeMillis()
+        val enabled = try { bridge.getSleepEnabled() } catch (_: Exception) { false }
+        val endMs = try { bridge.getSleepEndTimestampMs() } catch (_: Exception) { 0L }
+        val active = enabled && endMs > now
+        val cur = _sleepState.value
+        if (cur.enabled != active || cur.endTimestampMs != (if (active) endMs else 0L)) {
+            val id = _identity.value
+            _sleepState.value = cur.copy(
+                enabled = active,
+                endTimestampMs = if (active) endMs else 0L,
+                sourceJoinedAtMs = if (cur.sourceJoinedAtMs > 0L) cur.sourceJoinedAtMs else id.groupJoinedAtMs
+            )
+        }
+    }
+
+    private fun resetLocalSleepForNewGroup(joinedAtMs: Long) {
+        val now = syncCurrentTimeMillis()
+        val enabled = try { bridge.getSleepEnabled() } catch (_: Exception) { false }
+        val endMs = try { bridge.getSleepEndTimestampMs() } catch (_: Exception) { 0L }
+        val active = enabled && endMs > now
+        _sleepState.value = SyncSleepState(
+            enabled = active,
+            endTimestampMs = if (active) endMs else 0L,
+            revision = 0L,
+            updatedAtMs = 0L,
+            updatedByDeviceId = _identity.value.deviceId,
+            sourceJoinedAtMs = joinedAtMs
+        )
+    }
+
+    private fun broadcastSleepStateToGroup(state: SyncSleepState) {
+        val s = scope ?: return
+        val cur = _identity.value
+        val groupId = cur.groupId ?: return
+        val payload = SleepSyncPayload(
+            groupId = groupId,
+            fromDeviceId = cur.deviceId,
+            fromGroupJoinedAtMs = cur.groupJoinedAtMs,
+            sleep = state
+        )
+        val encoded = json.encodeToString(payload)
+        s.launch(ioDispatcher) {
+            try { sendUdpBeacon() } catch (_: Exception) {}
+            val targets = _peerMap.value.values.filter { it.groupId == groupId }
+            for (peer in targets) {
+                try {
+                    httpClient.post("http://${peer.host}:${peer.port}/sync/sleep") {
+                        contentType(ContentType.Application.Json)
+                        setBody(encoded)
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun reconcileSleepWithPeer(peer: SyncPeer) {
+        val cur = _identity.value
+        val myGroup = cur.groupId
+        if (myGroup.isNullOrBlank() || peer.groupId != myGroup) return
+        refreshLocalSleepFromBridge()
+        val now = syncCurrentTimeMillis()
+        val local = _sleepState.value
+        val resolved = resolveGroupSleepState(
+            local = local,
+            peer = peer.sleep,
+            localJoinedAtMs = cur.groupJoinedAtMs,
+            peerJoinedAtMs = peer.groupJoinedAtMs,
+            localDeviceId = cur.deviceId,
+            peerDeviceId = peer.deviceId,
+            nowMs = now
+        ) ?: return
+
+        val stateChanged = resolved.enabled != local.enabled || resolved.endTimestampMs != local.endTimestampMs
+        _sleepState.value = resolved
+        if (stateChanged) {
+            try {
+                bridge.applySyncedSleepState(resolved.enabled, resolved.endTimestampMs)
+            } catch (_: Exception) {}
+        }
+        if (resolved.revision > peer.sleep.revision) {
+            broadcastSleepStateToGroup(resolved)
+        }
     }
 
     suspend fun invitePeer(peer: SyncPeer): Result<Unit> = withContext(ioDispatcher) {
@@ -244,11 +487,14 @@ class QuasarSyncEngine(
     }
 
     suspend fun acceptInvite(invite: SyncGroupInvite): Result<Unit> = withContext(ioDispatcher) {
+        val now = syncCurrentTimeMillis()
         val cur = _identity.value.copy(
             groupId = invite.groupId,
-            groupName = invite.groupName
+            groupName = invite.groupName,
+            groupJoinedAtMs = now
         )
         _identity.value = cur
+        resetLocalSleepForNewGroup(now)
         bridge.onIdentityChanged(cur)
         _incomingInvites.update { list ->
             list.filterNot { it.groupId == invite.groupId && it.fromDeviceId == invite.fromDeviceId }
@@ -382,6 +628,7 @@ class QuasarSyncEngine(
         val cur = _identity.value
         return when {
             method == "GET" && path == "/sync/ping" -> {
+                refreshLocalSleepFromBridge()
                 val selfPeer = SyncPeer(
                     deviceId = cur.deviceId,
                     deviceName = cur.deviceName,
@@ -390,10 +637,36 @@ class QuasarSyncEngine(
                     port = boundHttpPort,
                     groupId = cur.groupId,
                     groupName = cur.groupName,
+                    groupJoinedAtMs = cur.groupJoinedAtMs,
                     playback = bridge.getPlaybackSnapshot(),
+                    sleep = _sleepState.value,
                     lastSeenMs = syncCurrentTimeMillis()
                 )
                 200 to json.encodeToString(selfPeer)
+            }
+
+            method == "POST" && path == "/sync/sleep" -> {
+                val req = try { json.decodeFromString<SleepSyncPayload>(body) } catch (_: Exception) { null }
+                    ?: return 400 to """{"error":"invalid_sleep"}"""
+                if (cur.groupId.isNullOrBlank() || req.groupId != cur.groupId) {
+                    return 403 to """{"error":"not_in_group"}"""
+                }
+                if (req.fromDeviceId != cur.deviceId) {
+                    val syntheticPeer = SyncPeer(
+                        deviceId = req.fromDeviceId,
+                        deviceName = req.fromDeviceId,
+                        platform = "",
+                        host = remoteIp,
+                        port = DEFAULT_HTTP_PORT,
+                        groupId = req.groupId,
+                        groupName = cur.groupName,
+                        groupJoinedAtMs = req.fromGroupJoinedAtMs,
+                        sleep = req.sleep,
+                        lastSeenMs = syncCurrentTimeMillis()
+                    )
+                    reconcileSleepWithPeer(syntheticPeer)
+                }
+                200 to json.encodeToString(_sleepState.value)
             }
 
             method == "POST" && path == "/sync/invite" -> {
@@ -507,7 +780,9 @@ class QuasarSyncEngine(
             port = beacon.httpPort,
             groupId = beacon.groupId,
             groupName = beacon.groupName,
+            groupJoinedAtMs = beacon.groupJoinedAtMs,
             playback = beacon.playback,
+            sleep = beacon.sleep,
             lastSeenMs = syncCurrentTimeMillis()
         )
         upsertPeer(peer)
@@ -515,6 +790,7 @@ class QuasarSyncEngine(
 
     private fun sendUdpBeacon() {
         val cur = _identity.value
+        refreshLocalSleepFromBridge()
         val payload = UdpBeaconPayload(
             deviceId = cur.deviceId,
             deviceName = cur.deviceName,
@@ -522,7 +798,9 @@ class QuasarSyncEngine(
             httpPort = boundHttpPort,
             groupId = cur.groupId,
             groupName = cur.groupName,
-            playback = bridge.getPlaybackSnapshot()
+            groupJoinedAtMs = cur.groupJoinedAtMs,
+            playback = bridge.getPlaybackSnapshot(),
+            sleep = _sleepState.value
         )
         platformServer.sendUdpBroadcast(json.encodeToString(payload), udpPort)
     }
@@ -565,6 +843,7 @@ class QuasarSyncEngine(
     private fun upsertPeer(peer: SyncPeer) {
         _peerMap.update { it + (peer.deviceId to peer) }
         publishPeers()
+        reconcileSleepWithPeer(peer)
     }
 
     private fun pruneStalePeers() {

@@ -35,7 +35,8 @@ data class DesktopSettingsData(
     val syncDeviceId: String = "",
     val syncDeviceName: String = "",
     val syncGroupId: String? = null,
-    val syncGroupName: String? = null
+    val syncGroupName: String? = null,
+    val syncGroupJoinedAtMs: Long = 0L
 )
 
 fun quasarDataDir(): File {
@@ -149,7 +150,8 @@ class DesktopSettingsRepository(
             deviceName = name,
             platform = platform,
             groupId = cur.syncGroupId,
-            groupName = cur.syncGroupName
+            groupName = cur.syncGroupName,
+            groupJoinedAtMs = cur.syncGroupJoinedAtMs
         )
     }
 
@@ -158,7 +160,8 @@ class DesktopSettingsRepository(
             syncDeviceId = identity.deviceId,
             syncDeviceName = identity.deviceName,
             syncGroupId = identity.groupId,
-            syncGroupName = identity.groupName
+            syncGroupName = identity.groupName,
+            syncGroupJoinedAtMs = identity.groupJoinedAtMs
         )
     }
 }

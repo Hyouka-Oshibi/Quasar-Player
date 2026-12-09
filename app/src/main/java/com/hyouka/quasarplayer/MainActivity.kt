@@ -112,6 +112,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var syncEngine: QuasarSyncEngine
     private var multicastLock: WifiManager.MulticastLock? = null
     private val pendingRoute = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    @Volatile private var cachedSleepEnabled: Boolean = false
+    @Volatile private var cachedSleepEndMs: Long = 0L
 
     companion object {
         const val ACTION_VIEW_PLAYING = "com.hyouka.quasarplayer.ACTION_VIEW_PLAYING"
@@ -256,6 +258,24 @@ class MainActivity : ComponentActivity() {
         acquireWifiMulticastLock()
         syncEngine.start()
 
+        // Observe local Sleep Mode changes and propagate to LAN Sync group (skip initial emission)
+        lifecycleScope.launch(Dispatchers.IO) {
+            var initialized = false
+            kotlinx.coroutines.flow.combine(
+                settingsRepository.sleepModeEnabledFlow,
+                settingsRepository.sleepModeEndTimestampFlow
+            ) { enabled, endMs -> enabled to endMs }
+                .collect { (enabled, endMs) ->
+                    cachedSleepEnabled = enabled
+                    cachedSleepEndMs = endMs
+                    if (initialized) {
+                        syncEngine.notifyLocalSleepModeChanged(enabled, endMs)
+                    } else {
+                        initialized = true
+                    }
+                }
+        }
+
         handleIntent(intent)
 
         setContent {
@@ -375,6 +395,7 @@ class MainActivity : ComponentActivity() {
             ?: defaultModel.also { prefs.edit().putString("device_name", it).apply() }
         val groupId = prefs.getString("group_id", null)?.takeIf { it.isNotBlank() }
         val groupName = prefs.getString("group_name", null)?.takeIf { it.isNotBlank() }
+        val groupJoinedAtMs = prefs.getLong("group_joined_at_ms", 0L)
         val mainHandler = Handler(Looper.getMainLooper())
 
         return QuasarSyncEngine(
@@ -383,7 +404,8 @@ class MainActivity : ComponentActivity() {
                 deviceName = deviceName,
                 platform = "ANDROID",
                 groupId = groupId,
-                groupName = groupName
+                groupName = groupName,
+                groupJoinedAtMs = groupJoinedAtMs
             ),
             bridge = object : SyncHostBridge {
                 override fun getPlaybackSnapshot(): SyncPlaybackSnapshot {
@@ -424,7 +446,21 @@ class MainActivity : ComponentActivity() {
                         .putString("device_name", identity.deviceName)
                         .putString("group_id", identity.groupId)
                         .putString("group_name", identity.groupName)
+                        .putLong("group_joined_at_ms", identity.groupJoinedAtMs)
                         .apply()
+                }
+
+                override fun getSleepEnabled(): Boolean = cachedSleepEnabled
+
+                override fun getSleepEndTimestampMs(): Long = cachedSleepEndMs
+
+                override fun applySyncedSleepState(enabled: Boolean, endTimestampMs: Long) {
+                    cachedSleepEnabled = enabled
+                    cachedSleepEndMs = if (enabled) endTimestampMs else 0L
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        settingsRepository.setSleepModeEndTimestamp(if (enabled) endTimestampMs else 0L)
+                        settingsRepository.setSleepModeEnabled(enabled)
+                    }
                 }
             }
         )

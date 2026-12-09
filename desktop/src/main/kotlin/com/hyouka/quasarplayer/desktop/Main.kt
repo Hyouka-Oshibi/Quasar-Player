@@ -96,12 +96,25 @@ fun main() = application {
                 override fun onIdentityChanged(identity: SyncIdentity) {
                     settingsRepository.saveSyncIdentity(identity)
                 }
+                override fun getSleepEnabled(): Boolean = settingsRepository.current.sleepModeEnabled
+                override fun getSleepEndTimestampMs(): Long = settingsRepository.current.sleepModeEndTimestamp
+                override fun applySyncedSleepState(enabled: Boolean, endTimestampMs: Long) {
+                    settingsRepository.setSleepMode(enabled, endTimestampMs)
+                }
             }
         )
     }
 
     LaunchedEffect(Unit) {
         syncEngine.start()
+        var lastPair = settingsRepository.current.sleepModeEnabled to settingsRepository.current.sleepModeEndTimestamp
+        settingsRepository.data.collect { s ->
+            val curPair = s.sleepModeEnabled to s.sleepModeEndTimestamp
+            if (curPair != lastPair) {
+                lastPair = curPair
+                syncEngine.notifyLocalSleepModeChanged(s.sleepModeEnabled, s.sleepModeEndTimestamp)
+            }
+        }
     }
 
     val initialSettings = remember { settingsRepository.current }

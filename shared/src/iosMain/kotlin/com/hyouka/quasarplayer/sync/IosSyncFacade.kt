@@ -43,6 +43,8 @@ class IosSyncFacade(
     fun renameGroup(name: String) = engine.renameGroup(name)
     fun leaveGroup() = engine.leaveGroup()
     fun declineInvite(invite: SyncGroupInvite) = engine.declineInvite(invite)
+    fun notifyLocalSleepModeChanged(enabled: Boolean, endTimestampMs: Long) =
+        engine.notifyLocalSleepModeChanged(enabled, endTimestampMs)
 
     fun invitePeer(peer: SyncPeer, onDone: (String?) -> Unit) {
         scope.launch {

@@ -61,4 +61,79 @@ class SharedCommonTest {
         assertEquals("Rick Astley", MetadataCleaner.cleanChannelName("Rick Astley - Topic"))
         assertEquals("Never Gonna Give You Up", MetadataCleaner.cleanTitle("Never Gonna Give You Up (Official Music Video)"))
     }
+
+    @Test
+    fun groupSleepSyncPrefersFirstJoinerThenSyncsExplicitChanges() {
+        val now = 10_000L
+        val endA = now + 30 * 60_000L
+        val endB = now + 60 * 60_000L
+        val endNew = now + 90 * 60_000L
+
+        // 1. Device A (joined first, sleep ON) vs Device B (joined second, sleep OFF) -> B adopts A
+        val bAdoptsA = com.hyouka.quasarplayer.sync.QuasarSyncEngine.resolveGroupSleepState(
+            local = com.hyouka.quasarplayer.sync.SyncSleepState(enabled = false, endTimestampMs = 0L, revision = 0L),
+            peer = com.hyouka.quasarplayer.sync.SyncSleepState(enabled = true, endTimestampMs = endA, revision = 0L, sourceJoinedAtMs = 1000L),
+            localJoinedAtMs = 2000L,
+            peerJoinedAtMs = 1000L,
+            localDeviceId = "devB",
+            peerDeviceId = "devA",
+            nowMs = now
+        )
+        assertNotNull(bAdoptsA)
+        assertTrue(bAdoptsA.enabled)
+        assertEquals(endA, bAdoptsA.endTimestampMs)
+
+        // 2. Both have sleep ON on join -> Device A (joined first at 1000) beats Device B (joined at 2000)
+        val bYieldsToFirstJoiner = com.hyouka.quasarplayer.sync.QuasarSyncEngine.resolveGroupSleepState(
+            local = com.hyouka.quasarplayer.sync.SyncSleepState(enabled = true, endTimestampMs = endB, revision = 0L, sourceJoinedAtMs = 2000L),
+            peer = com.hyouka.quasarplayer.sync.SyncSleepState(enabled = true, endTimestampMs = endA, revision = 0L, sourceJoinedAtMs = 1000L),
+            localJoinedAtMs = 2000L,
+            peerJoinedAtMs = 1000L,
+            localDeviceId = "devB",
+            peerDeviceId = "devA",
+            nowMs = now
+        )
+        assertNotNull(bYieldsToFirstJoiner)
+        assertEquals(endA, bYieldsToFirstJoiner.endTimestampMs)
+
+        // Device A keeps its own timer when seeing B
+        val aKeepsOwn = com.hyouka.quasarplayer.sync.QuasarSyncEngine.resolveGroupSleepState(
+            local = com.hyouka.quasarplayer.sync.SyncSleepState(enabled = true, endTimestampMs = endA, revision = 0L, sourceJoinedAtMs = 1000L),
+            peer = com.hyouka.quasarplayer.sync.SyncSleepState(enabled = true, endTimestampMs = endB, revision = 0L, sourceJoinedAtMs = 2000L),
+            localJoinedAtMs = 1000L,
+            peerJoinedAtMs = 2000L,
+            localDeviceId = "devA",
+            peerDeviceId = "devB",
+            nowMs = now
+        )
+        assertEquals(null, aKeepsOwn)
+
+        // 3. Any device (even B who joined second) explicitly changes sleep time -> bumps revision -> A syncs!
+        val aSyncsToBChange = com.hyouka.quasarplayer.sync.QuasarSyncEngine.resolveGroupSleepState(
+            local = com.hyouka.quasarplayer.sync.SyncSleepState(enabled = true, endTimestampMs = endA, revision = 0L, sourceJoinedAtMs = 1000L),
+            peer = com.hyouka.quasarplayer.sync.SyncSleepState(enabled = true, endTimestampMs = endNew, revision = 1L, updatedAtMs = now, updatedByDeviceId = "devB"),
+            localJoinedAtMs = 1000L,
+            peerJoinedAtMs = 2000L,
+            localDeviceId = "devA",
+            peerDeviceId = "devB",
+            nowMs = now
+        )
+        assertNotNull(aSyncsToBChange)
+        assertEquals(endNew, aSyncsToBChange.endTimestampMs)
+        assertEquals(1L, aSyncsToBChange.revision)
+
+        // 4. Device turns sleep mode OFF (revision 2) -> peer turns OFF too
+        val bTurnsOff = com.hyouka.quasarplayer.sync.QuasarSyncEngine.resolveGroupSleepState(
+            local = com.hyouka.quasarplayer.sync.SyncSleepState(enabled = true, endTimestampMs = endNew, revision = 1L, updatedAtMs = now),
+            peer = com.hyouka.quasarplayer.sync.SyncSleepState(enabled = false, endTimestampMs = 0L, revision = 2L, updatedAtMs = now + 500L, updatedByDeviceId = "devA"),
+            localJoinedAtMs = 2000L,
+            peerJoinedAtMs = 1000L,
+            localDeviceId = "devB",
+            peerDeviceId = "devA",
+            nowMs = now + 500L
+        )
+        assertNotNull(bTurnsOff)
+        assertEquals(false, bTurnsOff.enabled)
+        assertEquals(2L, bTurnsOff.revision)
+    }
 }

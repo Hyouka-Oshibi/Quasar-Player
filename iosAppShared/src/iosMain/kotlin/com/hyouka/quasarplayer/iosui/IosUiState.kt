@@ -25,6 +25,13 @@ data class IosDownloadItem(
     val isFailed: Boolean = false
 )
 
+data class IosAppReleaseInfo(
+    val tagName: String,
+    val releaseName: String,
+    val releaseNotes: String,
+    val htmlUrl: String
+)
+
 data class IosImportBannerState(
     val isImporting: Boolean = false,
     val playlistName: String = "",
@@ -123,4 +130,7 @@ interface IosPlatformActions {
 
     fun shareText(text: String)
     fun copyToClipboard(text: String)
+    fun updateYtdlp(onDone: (String) -> Unit)
+    fun checkAppUpdate(onResult: (IosAppReleaseInfo?, String) -> Unit)
+    fun openExternalUrl(url: String)
 }

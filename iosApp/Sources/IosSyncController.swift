@@ -40,6 +40,9 @@ final class IosSyncController: ObservableObject {
     func renameGroup(_ name: String) { facade?.renameGroup(name: name) }
     func leaveGroup() { facade?.leaveGroup() }
     func declineInvite(_ invite: SyncGroupInvite) { facade?.declineInvite(invite: invite) }
+    func notifyLocalSleepModeChanged(enabled: Bool, endTimestampMs: Int64) {
+        facade?.notifyLocalSleepModeChanged(enabled: enabled, endTimestampMs: endTimestampMs)
+    }
 
     func invitePeer(_ peer: SyncPeer) {
         facade?.invitePeer(peer: peer) { [weak self] err in
@@ -142,6 +145,30 @@ final class IosSyncController: ObservableObject {
         func onIdentityChanged(identity: SyncIdentity) {
             Task { @MainActor in
                 settings.saveSyncIdentity(identity)
+            }
+        }
+
+        func getSleepEnabled() -> Bool {
+            if Thread.isMainThread {
+                return MainActor.assumeIsolated { settings.sleepModeEnabled }
+            }
+            return DispatchQueue.main.sync {
+                MainActor.assumeIsolated { settings.sleepModeEnabled }
+            }
+        }
+
+        func getSleepEndTimestampMs() -> Int64 {
+            if Thread.isMainThread {
+                return MainActor.assumeIsolated { settings.sleepModeEndTimestamp }
+            }
+            return DispatchQueue.main.sync {
+                MainActor.assumeIsolated { settings.sleepModeEndTimestamp }
+            }
+        }
+
+        func applySyncedSleepState(enabled: Bool, endTimestampMs: Int64) {
+            Task { @MainActor in
+                settings.applySyncedSleep(enabled: enabled, endTimestampMs: endTimestampMs)
             }
         }
     }

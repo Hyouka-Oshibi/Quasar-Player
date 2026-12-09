@@ -41,6 +41,7 @@ final class IosSettingsStore: ObservableObject {
         static let syncDeviceName = "quasar_sync_device_name"
         static let syncGroupId = "quasar_sync_group_id"
         static let syncGroupName = "quasar_sync_group_name"
+        static let syncGroupJoinedAtMs = "quasar_sync_group_joined_ms"
     }
 
     init() {
@@ -83,6 +84,11 @@ final class IosSettingsStore: ObservableObject {
         sleepModeEndTimestamp = 0
     }
 
+    func applySyncedSleep(enabled: Bool, endTimestampMs: Int64) {
+        sleepModeEnabled = enabled
+        sleepModeEndTimestamp = enabled ? endTimestampMs : 0
+    }
+
     func loadOrCreateSyncIdentity() -> SyncIdentity {
         var devId = defaults.string(forKey: Keys.syncDeviceId) ?? ""
         if devId.isEmpty {
@@ -97,18 +103,21 @@ final class IosSettingsStore: ObservableObject {
         }
         let groupId = defaults.string(forKey: Keys.syncGroupId)
         let groupName = defaults.string(forKey: Keys.syncGroupName)
+        let groupJoinedAtMs = defaults.object(forKey: Keys.syncGroupJoinedAtMs) as? Int64 ?? 0
         return SyncIdentity(
             deviceId: devId,
             deviceName: devName,
             platform: "IOS",
             groupId: groupId,
-            groupName: groupName
+            groupName: groupName,
+            groupJoinedAtMs: groupJoinedAtMs
         )
     }
 
     func saveSyncIdentity(_ identity: SyncIdentity) {
         defaults.set(identity.deviceId, forKey: Keys.syncDeviceId)
         defaults.set(identity.deviceName, forKey: Keys.syncDeviceName)
+        defaults.set(identity.groupJoinedAtMs, forKey: Keys.syncGroupJoinedAtMs)
         if let gid = identity.groupId, !gid.isEmpty {
             defaults.set(gid, forKey: Keys.syncGroupId)
         } else {
