@@ -22,7 +22,7 @@ targets:
       path: Info.plist
     settings:
       base:
-        PRODUCT_NAME: Quasar Player
+        PRODUCT_NAME: QuasarPlayer
         PRODUCT_BUNDLE_IDENTIFIER: com.hyouka.quasarplayer.ios
         MARKETING_VERSION: "0.10.1"
         CURRENT_PROJECT_VERSION: "19"
