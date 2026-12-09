@@ -4,11 +4,14 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.hyouka.quasarplayer.ui.settings.AppTheme
 import com.hyouka.quasarplayer.ui.theme.QuasarPalette
 
@@ -76,12 +79,39 @@ private val QuasarIosLightScheme = lightColorScheme(
     onErrorContainer = Color(QuasarPalette.LightOnErrorContainer)
 )
 
+// Exact 1:1 match to Android QuasarTheme.kt
 private val QuasarIosShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
+    extraSmall = RoundedCornerShape(12.dp),
     small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(12.dp),
     large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(22.dp)
+    extraLarge = RoundedCornerShape(16.dp)
+)
+
+private val BaseIosTypography = Typography()
+
+private val QuasarIosTypography = Typography(
+    headlineMedium = BaseIosTypography.headlineMedium.copy(
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.4).sp
+    ),
+    headlineSmall = BaseIosTypography.headlineSmall.copy(
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.25).sp
+    ),
+    titleLarge = BaseIosTypography.titleLarge.copy(
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.2).sp
+    ),
+    titleMedium = BaseIosTypography.titleMedium.copy(
+        fontWeight = FontWeight.SemiBold
+    ),
+    bodyLarge = BaseIosTypography.bodyLarge.copy(
+        lineHeight = 22.sp
+    ),
+    bodyMedium = BaseIosTypography.bodyMedium.copy(
+        lineHeight = 20.sp
+    )
 )
 
 @Composable
@@ -96,6 +126,7 @@ fun QuasarIosTheme(
     }
     MaterialTheme(
         colorScheme = if (isDark) QuasarIosDarkScheme else QuasarIosLightScheme,
+        typography = QuasarIosTypography,
         shapes = QuasarIosShapes,
         content = content
     )

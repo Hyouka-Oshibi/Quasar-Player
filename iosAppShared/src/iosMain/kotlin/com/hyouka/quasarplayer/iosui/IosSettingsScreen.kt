@@ -14,152 +14,224 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.hyouka.quasarplayer.ui.settings.AppTheme
 import com.hyouka.quasarplayer.ui.settings.ArtworkAspectMode
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import platform.Foundation.NSDate
 import platform.Foundation.timeIntervalSince1970
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun IosSettingsScreen(
     state: IosUiSnapshot,
     actions: IosPlatformActions
 ) {
-    var sleepHours by remember { mutableStateOf("") }
-    var sleepMins by remember { mutableStateOf("30") }
-    val nowMs = (NSDate().timeIntervalSince1970 * 1000.0).toLong()
-    val sleepActive = state.sleepModeEnabled && state.sleepModeEndTimestamp > nowMs
+    var sleepHoursInput by remember { mutableStateOf("") }
+    var sleepMinutesInput by remember { mutableStateOf("") }
+    var currentTimeMs by remember { mutableLongStateOf((NSDate().timeIntervalSince1970 * 1000.0).toLong()) }
 
-    Column(
+    LaunchedEffect(state.sleepModeEnabled, state.isForeground) {
+        if (state.sleepModeEnabled && state.isForeground) {
+            while (isActive) {
+                currentTimeMs = (NSDate().timeIntervalSince1970 * 1000.0).toLong()
+                delay(1000L)
+            }
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .verticalScroll(rememberScrollState()),
+        contentAlignment = Alignment.TopCenter
     ) {
-        Text("Settings", style = MaterialTheme.typography.headlineMedium)
+        Column(
+            modifier = Modifier
+                .widthIn(max = 680.dp)
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
 
-        // Theme + Playing Thumbnail Shape Card (1:1 Android SettingsScreen.kt)
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) {
-                Text("Theme", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AppTheme.entries.forEach { theme ->
-                        FilterChip(
-                            selected = state.theme == theme,
-                            onClick = { actions.setTheme(theme) },
-                            label = { Text(theme.name.lowercase().replaceFirstChar { it.uppercase() }) }
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-                Text("Playing Thumbnail Shape", style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    "Matches vertical, square, and widescreen artwork on the Playing screen.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ArtworkAspectMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = state.artworkAspectMode == mode,
-                            onClick = { actions.setArtworkAspectMode(mode) },
-                            label = { Text(mode.displayName) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Sleep Timer Card
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Sleep Timer", style = MaterialTheme.typography.titleMedium)
-                if (sleepActive) {
-                    val minsLeft = ((state.sleepModeEndTimestamp - nowMs) / 60_000L + 1L).coerceAtLeast(1L)
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "Pausing in ~${minsLeft}m",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedButton(onClick = { actions.clearSleepTimer() }) { Text("Cancel") }
-                    }
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(onClick = { actions.setSleepTimerMinutes(15) }) { Text("15 mins") }
-                        FilledTonalButton(onClick = { actions.setSleepTimerMinutes(480) }) { Text("8 hours") }
-                    }
+            // 1. Theme & Playing Thumbnail Shape Card (1:1 Android SettingsScreen.kt)
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(text = "Theme", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(8.dp))
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedTextField(
-                            value = sleepHours,
-                            onValueChange = { sleepHours = it.filter(Char::isDigit).take(2) },
-                            label = { Text("Hours") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = sleepMins,
-                            onValueChange = { sleepMins = it.filter(Char::isDigit).take(3) },
-                            label = { Text("Mins") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(onClick = {
-                            val total = (sleepHours.toIntOrNull() ?: 0) * 60 + (sleepMins.toIntOrNull() ?: 0)
-                            if (total > 0) actions.setSleepTimerMinutes(total)
-                        }) { Text("Start") }
+                        AppTheme.entries.forEach { theme ->
+                            FilterChip(
+                                selected = state.theme == theme,
+                                onClick = { actions.setTheme(theme) },
+                                label = { Text(theme.name.lowercase().replaceFirstChar { it.uppercase() }) }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(text = "Playing Thumbnail Shape", style = MaterialTheme.typography.bodyMedium)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Matches vertical, square, and widescreen artwork on the Playing screen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ArtworkAspectMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = state.artworkAspectMode == mode,
+                                onClick = { actions.setArtworkAspectMode(mode) },
+                                label = { Text(mode.displayName) }
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        // Library & Downloader Card
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Library & Downloader", style = MaterialTheme.typography.titleMedium)
-                FilledTonalButton(
-                    onClick = { actions.rescanLibrary() },
-                    enabled = !state.isScanning,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (state.isScanning) "Scanning..." else "Rescan Local Library")
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("yt-dlp Engine", style = MaterialTheme.typography.bodyMedium)
+            // 2. Music Folder Card (1:1 Android SettingsScreen.kt)
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(text = "Music Folder", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        state.ytdlpVersion,
+                        text = "Files → On My iPhone → Quasar Player",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-        }
 
-        // About Card
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Quasar Player iOS", style = MaterialTheme.typography.titleSmall)
-                Text("v0.10.1", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            // 3. Library Index Card (separate from yt-dlp, 1:1 Android SettingsScreen.kt)
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(text = "Library Index", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(
+                        onClick = { actions.rescanLibrary() },
+                        enabled = !state.isScanning,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (state.isScanning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Scanning...")
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Rescan Library")
+                        }
+                    }
+                }
+            }
+
+            // 4. Sleep Mode Card (1:1 Android SettingsScreen.kt)
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(text = "Sleep Mode", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    if (state.sleepModeEnabled) {
+                        val remainingMs = state.sleepModeEndTimestamp - currentTimeMs
+                        val remainingText = if (remainingMs > 0) {
+                            val totalMins = remainingMs / 60_000L
+                            val h = totalMins / 60L
+                            val m = totalMins % 60L
+                            "Ends in: ${h}h ${m}m"
+                        } else {
+                            "Expired (Will pause before next track)"
+                        }
+
+                        Text(
+                            text = "Sleep mode is ON. $remainingText",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = { actions.clearSleepTimer() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Turn Off Sleep Mode")
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = sleepHoursInput,
+                                onValueChange = { sleepHoursInput = it.filter(Char::isDigit).take(2) },
+                                label = { Text("Hours") },
+                                modifier = Modifier.weight(1f),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true
+                            )
+                            OutlinedTextField(
+                                value = sleepMinutesInput,
+                                onValueChange = { sleepMinutesInput = it.filter(Char::isDigit).take(3) },
+                                label = { Text("Minutes") },
+                                modifier = Modifier.weight(1f),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = {
+                                val h = sleepHoursInput.toIntOrNull() ?: 0
+                                val m = sleepMinutesInput.toIntOrNull() ?: 0
+                                val totalMins = h * 60 + m
+                                if (totalMins > 0) {
+                                    actions.setSleepTimerMinutes(totalMins)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Turn On Sleep Mode")
+                        }
+                    }
+                }
+            }
+
+            // 5. yt-dlp Downloader Card (separate card, 1:1 Android SettingsScreen.kt)
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(text = "yt-dlp Downloader", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Current version: ${state.ytdlpVersion}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // 6. Quasar Player Card (separate card, 1:1 Android SettingsScreen.kt)
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(text = "Quasar Player", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Current version: v0.10.1",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }

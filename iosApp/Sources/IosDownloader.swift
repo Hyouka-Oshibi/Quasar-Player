@@ -86,7 +86,10 @@ final class IosDownloader: ObservableObject {
             return rawEntries.compactMap { entry -> SearchResult? in
                 guard let id = entry["id"] as? String, !id.isEmpty else { return nil }
                 let rawTitle = (entry["title"] as? String) ?? "Untitled"
-                let rawUploader = (entry["uploader"] as? String) ?? (entry["channel"] as? String)
+                let rawUploader = (entry["artist"] as? String)
+                    ?? (entry["creator"] as? String)
+                    ?? (entry["uploader"] as? String)
+                    ?? (entry["channel"] as? String)
                 let durSec = (entry["duration"] as? Double) ?? Double((entry["duration"] as? Int) ?? 0)
                 let thumb = (entry["thumbnail"] as? String)
                     ?? ((entry["thumbnails"] as? [[String: Any]])?.last?["url"] as? String)
@@ -122,17 +125,28 @@ final class IosDownloader: ObservableObject {
         let baseName = "\(safeTitle) [\(result.id)]"
         let template = musicDir.appendingPathComponent("\(baseName).%(ext)s").path
 
-        let downloadResult: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
+        let uploaderTrimmed = result.uploader?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let needsMetaFetch = uploaderTrimmed.isEmpty || uploaderTrimmed.caseInsensitiveCompare("Unknown Artist") == .orderedSame
+        let downloadResult: Result<(URL, String?, String?), Error> = await Task.detached(priority: .userInitiated) {
             do {
                 let progressRegex = try? NSRegularExpression(pattern: #"(\d+(?:\.\d+)?)%"#)
-                let out = try YTDLP.shared.run([
+                var args: [String] = [
                     "--newline",
                     "--no-playlist",
                     "--no-warnings",
                     "-f", "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=aac]/bestaudio",
-                    "-o", template,
-                    result.webpageUrl
-                ], id: taskId) { line, _ in
+                    "-o", template
+                ]
+                if needsMetaFetch {
+                    args.append(contentsOf: [
+                        "--no-simulate",
+                        "--progress",
+                        "--print", "before_dl:QUASAR_META:%(title)s|||%(artist,uploader,channel)s"
+                    ])
+                }
+                args.append(result.webpageUrl)
+
+                let out = try YTDLP.shared.run(args, id: taskId) { line, _ in
                     if let regex = progressRegex,
                        let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
                        let range = Range(match.range(at: 1), in: line),
@@ -149,13 +163,32 @@ final class IosDownloader: ObservableObject {
                     ])
                 }
 
+                var fetchedTitle: String? = nil
+                var fetchedArtist: String? = nil
+                for line in out.stdout.components(separatedBy: .newlines) {
+                    if line.hasPrefix("QUASAR_META:") {
+                        let payload = String(line.dropFirst("QUASAR_META:".count))
+                        let parts = payload.components(separatedBy: "|||")
+                        if let t = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !t.isEmpty, t != "NA", t != "None" {
+                            fetchedTitle = t
+                        }
+                        if parts.count > 1 {
+                            let a = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !a.isEmpty, a != "NA", a != "None" {
+                                fetchedArtist = a
+                            }
+                        }
+                    }
+                }
+
                 let fm = FileManager.default
                 let files = (try? fm.contentsOfDirectory(at: musicDir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
                 if let downloaded = files
                     .filter({ $0.lastPathComponent.hasPrefix(baseName) && !$0.pathExtension.lowercased().hasSuffix("part") })
                     .sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
                     .first {
-                    return .success(downloaded)
+                    return .success((downloaded, fetchedTitle, fetchedArtist))
                 }
                 throw NSError(domain: "YTDLP", code: -1, userInfo: [NSLocalizedDescriptionKey: "Downloaded file not found"])
             } catch {
@@ -164,8 +197,21 @@ final class IosDownloader: ObservableObject {
         }.value
 
         switch downloadResult {
-        case .success(let fileURL):
+        case .success(let (fileURL, fetchedTitle, fetchedArtist)):
             updateTask(id: taskId, progress: 0.97, status: "Saving artwork...")
+            let resolvedTitle = MetadataCleaner.shared.cleanTitle(
+                rawTitle: (needsMetaFetch ? fetchedTitle : nil) ?? result.title
+            )
+            let rawArtistCandidate: String? = needsMetaFetch ? fetchedArtist : result.uploader
+            let resolvedArtist = MetadataCleaner.shared.cleanChannelName(rawChannel: rawArtistCandidate)
+            library.saveTrackMetadata(
+                forFileURL: fileURL,
+                title: resolvedTitle,
+                artist: resolvedArtist,
+                sourceType: result.source.name,
+                sourceId: result.id,
+                sourceUrl: result.webpageUrl
+            )
             if let thumbStr = result.thumbnailUrl, let thumbURL = URL(string: thumbStr) {
                 if let (data, _) = try? await URLSession.shared.data(from: thumbURL), !data.isEmpty {
                     _ = library.saveArtwork(data: data, forFileURL: fileURL)

@@ -3,6 +3,14 @@ import AVFoundation
 import CryptoKit
 import QuasarIosUI
 
+struct IosSavedTrackMetadata: Codable {
+    var title: String?
+    var artist: String?
+    var sourceType: String?
+    var sourceId: String?
+    var sourceUrl: String?
+}
+
 @MainActor
 final class IosLibraryStore: ObservableObject {
     @Published var tracks: [Track] = []
@@ -32,6 +40,46 @@ final class IosLibraryStore: ObservableObject {
         return dir
     }
 
+    private var metadataFileURL: URL {
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = appSupport.appendingPathComponent("QuasarPlayer", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("track_metadata.json")
+    }
+
+    private nonisolated static func loadMetadataMap(from url: URL) -> [String: IosSavedTrackMetadata] {
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String: IosSavedTrackMetadata].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    func saveTrackMetadata(
+        forFileURL fileURL: URL,
+        title: String?,
+        artist: String?,
+        sourceType: String?,
+        sourceId: String?,
+        sourceUrl: String?
+    ) {
+        let metaURL = metadataFileURL
+        var map = Self.loadMetadataMap(from: metaURL)
+        let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanArtist = artist?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let entry = IosSavedTrackMetadata(
+            title: (cleanTitle?.isEmpty == false) ? cleanTitle : nil,
+            artist: (cleanArtist?.isEmpty == false) ? cleanArtist : nil,
+            sourceType: sourceType,
+            sourceId: sourceId,
+            sourceUrl: sourceUrl
+        )
+        map[fileURL.lastPathComponent] = entry
+        if let data = try? JSONEncoder().encode(map) {
+            try? data.write(to: metaURL, options: .atomic)
+        }
+    }
+
     func stableTrackId(for fileURL: URL) -> String {
         let name = fileURL.lastPathComponent
         let digest = SHA256.hash(data: Data(name.utf8))
@@ -44,10 +92,12 @@ final class IosLibraryStore: ObservableObject {
 
         let dir = musicDirectory
         let artDir = artworkCacheDirectory
+        let metaURL = metadataFileURL
         let exts = supportedExtensions
 
         let scannedTracks: [Track] = await Task.detached(priority: .userInitiated) {
             let fileManager = FileManager.default
+            let savedMeta = Self.loadMetadataMap(from: metaURL)
             guard let items = try? fileManager.contentsOfDirectory(
                 at: dir,
                 includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
@@ -66,15 +116,18 @@ final class IosLibraryStore: ObservableObject {
                 let durationSec = CMTimeGetSeconds(asset.duration)
                 let durationMs = durationSec.isFinite && durationSec > 0 ? Int64(durationSec * 1000.0) : 0
 
-                var title = url.deletingPathExtension().lastPathComponent
-                var artist: String? = nil
+                let meta = savedMeta[url.lastPathComponent]
+                var title = meta?.title ?? url.deletingPathExtension().lastPathComponent
+                var artist: String? = meta?.artist
 
                 let commonMeta = asset.commonMetadata
-                if let t = AVMetadataItem.metadataItems(from: commonMeta, filteredByIdentifier: .commonIdentifierTitle).first?.stringValue,
+                if meta?.title == nil,
+                   let t = AVMetadataItem.metadataItems(from: commonMeta, filteredByIdentifier: .commonIdentifierTitle).first?.stringValue,
                    !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     title = t
                 }
-                if let a = AVMetadataItem.metadataItems(from: commonMeta, filteredByIdentifier: .commonIdentifierArtist).first?.stringValue,
+                if (artist == nil || artist?.isEmpty == true),
+                   let a = AVMetadataItem.metadataItems(from: commonMeta, filteredByIdentifier: .commonIdentifierArtist).first?.stringValue,
                    !a.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     artist = a
                 }
@@ -106,18 +159,24 @@ final class IosLibraryStore: ObservableObject {
                 }
 
                 let extracted = PlaylistShareCodec.shared.extractSourceFromFilename(filename: url.lastPathComponent)
+                let cleanedArtist: String = {
+                    if let raw = artist?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                        return MetadataCleaner.shared.cleanChannelName(rawChannel: raw)
+                    }
+                    return "Unknown Artist"
+                }()
                 let track = Track(
                     id: id,
                     uri: url.path,
                     title: MetadataCleaner.shared.cleanTitle(rawTitle: title),
-                    artist: artist ?? "Unknown Artist",
+                    artist: cleanedArtist,
                     durationMs: durationMs,
                     hasEmbeddedArt: artworkPath != nil,
                     artworkPath: artworkPath,
                     lastModified: modMs,
-                    sourceType: extracted.sourceType?.name,
-                    sourceId: extracted.sourceId,
-                    sourceUrl: extracted.sourceUrl
+                    sourceType: meta?.sourceType ?? extracted.sourceType?.name,
+                    sourceId: meta?.sourceId ?? extracted.sourceId,
+                    sourceUrl: meta?.sourceUrl ?? extracted.sourceUrl
                 )
                 results.append(track)
             }
@@ -145,9 +204,16 @@ final class IosLibraryStore: ObservableObject {
     }
 
     func deleteTrack(_ track: Track) {
+        let fileURL = URL(fileURLWithPath: track.uri)
         try? fm.removeItem(atPath: track.uri)
         if let art = track.artworkPath {
             try? fm.removeItem(atPath: art)
+        }
+        let metaURL = metadataFileURL
+        var map = Self.loadMetadataMap(from: metaURL)
+        if map.removeValue(forKey: fileURL.lastPathComponent) != nil,
+           let data = try? JSONEncoder().encode(map) {
+            try? data.write(to: metaURL, options: .atomic)
         }
         tracks.removeAll { $0.id == track.id }
         for pl in playlists {
@@ -160,6 +226,15 @@ final class IosLibraryStore: ObservableObject {
     func renameTrack(_ track: Track, newTitle: String) {
         let clean = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
+        let fileURL = URL(fileURLWithPath: track.uri)
+        saveTrackMetadata(
+            forFileURL: fileURL,
+            title: clean,
+            artist: track.artist,
+            sourceType: track.sourceType,
+            sourceId: track.sourceId,
+            sourceUrl: track.sourceUrl
+        )
         if let idx = tracks.firstIndex(where: { $0.id == track.id }) {
             let t = tracks[idx]
             tracks[idx] = Track(
