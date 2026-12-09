@@ -42,7 +42,9 @@ sealed class DesktopUpdateResult {
 
 object DesktopUpdateChecker {
     const val CURRENT_VERSION = "0.10.1"
-    private const val RELEASES_API = "https://api.github.com/repos/Hyouka-Oshibi/Quasar-Player/releases/latest"
+    private const val REPO_SLUG = "Hyouka-Oshibi/Quasar-Player"
+    private const val RELEASES_API = "https://api.github.com/repos/$REPO_SLUG/releases/latest"
+    private const val RELEASES_WEB_LATEST = "https://github.com/$REPO_SLUG/releases/latest"
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -60,6 +62,10 @@ object DesktopUpdateChecker {
                     .header("User-Agent", "QuasarPlayer-Desktop/$currentVersion")
                     .build()
                 client.newCall(req).execute().use { res ->
+                    if (res.code == 403 || res.code == 429) {
+                        // Rate-limited on api.github.com (60 req/hr per IP): fall back to web redirect (no API rate limit)
+                        return@withContext checkLatestReleaseViaWebFallback(currentVersion)
+                    }
                     if (!res.isSuccessful) {
                         return@withContext DesktopUpdateResult.Error("GitHub API returned HTTP ${res.code}")
                     }
@@ -85,7 +91,7 @@ object DesktopUpdateChecker {
                         name = map["name"]?.toString()?.takeIf { it.isNotBlank() } ?: tag,
                         body = map["body"]?.toString().orEmpty().trim(),
                         htmlUrl = map["html_url"]?.toString()
-                            ?: "https://github.com/Hyouka-Oshibi/Quasar-Player/releases/latest",
+                            ?: RELEASES_WEB_LATEST,
                         installerAsset = bestAsset
                     )
 
@@ -99,6 +105,82 @@ object DesktopUpdateChecker {
                 DesktopUpdateResult.Error(e.message ?: "Network error")
             }
         }
+
+    private fun checkLatestReleaseViaWebFallback(currentVersion: String): DesktopUpdateResult {
+        return try {
+            val req = Request.Builder()
+                .url(RELEASES_WEB_LATEST)
+                .header("User-Agent", "QuasarPlayer-Desktop/$currentVersion")
+                .build()
+            val finalUrl = client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    return DesktopUpdateResult.Error("GitHub returned HTTP ${res.code}")
+                }
+                res.request.url.toString()
+            }
+            val tag = finalUrl.substringAfter("/releases/tag/", "").substringBefore('?').trim()
+            if (tag.isBlank()) {
+                return DesktopUpdateResult.Error("Could not determine latest release tag")
+            }
+
+            // Scrape asset links from GitHub's lightweight expanded_assets HTML fragment (no API rate limit)
+            val assets = mutableListOf<DesktopReleaseAsset>()
+            try {
+                val assetsReq = Request.Builder()
+                    .url("https://github.com/$REPO_SLUG/releases/expanded_assets/$tag")
+                    .header("User-Agent", "QuasarPlayer-Desktop/$currentVersion")
+                    .build()
+                client.newCall(assetsReq).execute().use { aRes ->
+                    if (aRes.isSuccessful) {
+                        val html = aRes.body?.string().orEmpty()
+                        val hrefRegex = Regex("""href="(/${REPO_SLUG}/releases/download/[^"]+)"""")
+                        for (m in hrefRegex.findAll(html)) {
+                            val relPath = m.groupValues[1]
+                            val fileName = relPath.substringAfterLast('/')
+                            if (fileName.isNotBlank()) {
+                                assets.add(
+                                    DesktopReleaseAsset(
+                                        name = fileName,
+                                        downloadUrl = "https://github.com$relPath",
+                                        sizeBytes = 0L
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            // Deterministic fallback asset list if HTML fragment didn't return assets
+            if (assets.isEmpty()) {
+                val base = "https://github.com/$REPO_SLUG/releases/download/$tag"
+                listOf(
+                    "QuasarPlayer-$tag-windows-x64.msi",
+                    "QuasarPlayer-$tag-macos-arm64.dmg",
+                    "QuasarPlayer-$tag-macos-x64.dmg",
+                    "QuasarPlayer-$tag-linux-x64.deb"
+                ).forEach { name ->
+                    assets.add(DesktopReleaseAsset(name = name, downloadUrl = "$base/$name", sizeBytes = 0L))
+                }
+            }
+
+            val bestAsset = selectAssetForCurrentOs(assets)
+            val info = DesktopReleaseInfo(
+                tagName = tag,
+                name = "Version $tag",
+                body = "New release $tag available on GitHub.",
+                htmlUrl = finalUrl,
+                installerAsset = bestAsset
+            )
+            if (isRemoteNewer(currentVersion, tag)) {
+                DesktopUpdateResult.UpdateAvailable(info)
+            } else {
+                DesktopUpdateResult.UpToDate(currentVersion)
+            }
+        } catch (e: Exception) {
+            DesktopUpdateResult.Error(e.message ?: "Network error")
+        }
+    }
 
     fun selectAssetForCurrentOs(
         assets: List<DesktopReleaseAsset>,

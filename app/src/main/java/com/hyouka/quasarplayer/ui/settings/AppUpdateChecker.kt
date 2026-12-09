@@ -41,8 +41,11 @@ sealed class InstallLaunchResult {
 }
 
 object AppUpdateChecker {
+    private const val REPO_SLUG = "Hyouka-Oshibi/Quasar-Player"
     private const val RELEASES_API_URL =
-        "https://api.github.com/repos/Hyouka-Oshibi/Quasar-Player/releases/latest"
+        "https://api.github.com/repos/$REPO_SLUG/releases/latest"
+    private const val RELEASES_WEB_LATEST_URL =
+        "https://github.com/$REPO_SLUG/releases/latest"
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -97,6 +100,9 @@ object AppUpdateChecker {
                 .build()
 
             client.newCall(request).execute().use { response ->
+                if (response.code == 403 || response.code == 429) {
+                    return@withContext checkLatestReleaseViaWebFallback(currentVersion)
+                }
                 if (response.code == 404) {
                     return@withContext UpdateCheckResult.Error("No GitHub releases published yet")
                 }
@@ -114,6 +120,57 @@ object AppUpdateChecker {
                 } else {
                     UpdateCheckResult.UpToDate(release.tagName)
                 }
+            }
+        } catch (e: Exception) {
+            UpdateCheckResult.Error(e.message ?: "Network error while checking updates")
+        }
+    }
+
+    private fun checkLatestReleaseViaWebFallback(currentVersion: String): UpdateCheckResult {
+        return try {
+            val req = Request.Builder()
+                .url(RELEASES_WEB_LATEST_URL)
+                .header("User-Agent", "QuasarPlayer-Android")
+                .build()
+            val finalUrl = client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) {
+                    return UpdateCheckResult.Error("GitHub returned HTTP ${res.code}")
+                }
+                res.request.url.toString()
+            }
+            val tag = finalUrl.substringAfter("/releases/tag/", "").substringBefore('?').trim()
+            if (tag.isBlank()) {
+                return UpdateCheckResult.Error("Could not determine latest release tag")
+            }
+            val cleanVer = tag.removePrefix("v").removePrefix("V")
+            var apkUrl: String? = "https://github.com/$REPO_SLUG/releases/download/$tag/QuasarPlayer.$cleanVer.apk"
+            try {
+                val assetsReq = Request.Builder()
+                    .url("https://github.com/$REPO_SLUG/releases/expanded_assets/$tag")
+                    .header("User-Agent", "QuasarPlayer-Android")
+                    .build()
+                client.newCall(assetsReq).execute().use { aRes ->
+                    if (aRes.isSuccessful) {
+                        val html = aRes.body?.string().orEmpty()
+                        val match = Regex("""href="(/${REPO_SLUG}/releases/download/[^"]+\.apk)"""").find(html)
+                        if (match != null) {
+                            apkUrl = "https://github.com${match.groupValues[1]}"
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+
+            val release = GitHubReleaseInfo(
+                tagName = tag,
+                releaseName = "Version $tag",
+                releaseNotes = "New release $tag available on GitHub.",
+                htmlUrl = finalUrl,
+                apkDownloadUrl = apkUrl
+            )
+            if (isNewerVersion(release.tagName, currentVersion)) {
+                UpdateCheckResult.UpdateAvailable(release)
+            } else {
+                UpdateCheckResult.UpToDate(release.tagName)
             }
         } catch (e: Exception) {
             UpdateCheckResult.Error(e.message ?: "Network error while checking updates")
