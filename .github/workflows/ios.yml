@@ -59,6 +59,11 @@ jobs:
         run: |
           APP_PATH=$(find iosApp/build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
           if [ -z "$APP_PATH" ]; then echo "Built .app not found!"; exit 1; fi
+          echo "=== Verifying Info.plist ==="
+          plutil -p "$APP_PATH/Info.plist"
+          plutil -p "$APP_PATH/Info.plist" | grep -q "UILaunchStoryboardName"
+          plutil -p "$APP_PATH/Info.plist" | grep -q "CADisableMinimumFrameDurationOnPhone"
+          plutil -p "$APP_PATH/Info.plist" | grep -q "UIBackgroundModes"
           mkdir -p dist/Payload
           cp -R "$APP_PATH" dist/Payload/
           cd dist

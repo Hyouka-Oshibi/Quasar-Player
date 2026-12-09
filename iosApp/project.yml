@@ -19,10 +19,10 @@ targets:
       - path: Sources
       - path: Assets.xcassets
       - path: LaunchScreen.storyboard
-    info:
-      path: Info.plist
     settings:
       base:
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
         PRODUCT_NAME: QuasarPlayer
         PRODUCT_BUNDLE_IDENTIFIER: com.hyouka.quasarplayer.ios
         MARKETING_VERSION: "0.10.1"
