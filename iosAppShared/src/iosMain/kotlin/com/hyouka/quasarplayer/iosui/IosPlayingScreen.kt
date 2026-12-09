@@ -71,14 +71,10 @@ fun IosPlayingScreen(
                 )
             }
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            // Header — exact match to Android PlayingScreen.kt
+        val isShortLandscape = maxWidth >= 540.dp && maxHeight < 520.dp
+        val contentPadding = if (isShortLandscape) 16.dp else 24.dp
+
+        val headerContent: @Composable () -> Unit = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -103,40 +99,16 @@ fun IosPlayingScreen(
                     )
                 }
             }
+        }
 
-            // Adaptive vertical / square / horizontal Hero Artwork
-            BoxWithConstraints(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(vertical = 12.dp)
-            ) {
-                val slotH = maxHeight.coerceIn(160.dp, 350.dp)
-                val slotW = if (state.artworkAspectMode == ArtworkAspectMode.ADAPTIVE) {
-                    (maxWidth * 0.94f).coerceIn(160.dp, 460.dp)
-                } else {
-                    minOf(maxWidth * 0.85f, slotH).coerceIn(160.dp, 340.dp)
-                }
-                IosHeroTrackArt(
-                    artworkPath = track?.artworkPath,
-                    aspectMode = state.artworkAspectMode,
-                    isForeground = state.isForeground,
-                    maxWidth = slotW,
-                    maxHeight = slotH,
-                    cornerRadius = 16.dp,
-                    onLongClick = { if (track != null) showTrackSheet = true }
-                )
-            }
-
-            // Title & Artist
+        val trackInfoContent: @Composable () -> Unit = {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = track?.title ?: "No Track Selected",
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = if (isShortLandscape) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     textAlign = TextAlign.Center,
@@ -158,10 +130,9 @@ fun IosPlayingScreen(
                     modifier = Modifier.basicMarquee()
                 )
             }
+        }
 
-            Spacer(Modifier.height(12.dp))
-
-            // Scrubber + Timestamps + 5-button Transport Row (exact Android PlayingScreen.kt)
+        val seekAndTransportContent: @Composable () -> Unit = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Slider(
                     value = displayPos.coerceIn(0f, totalDuration),
@@ -194,7 +165,7 @@ fun IosPlayingScreen(
                     )
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(if (isShortLandscape) 8.dp else 16.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -255,6 +226,89 @@ fun IosPlayingScreen(
                         )
                     }
                 }
+            }
+        }
+
+        if (isShortLandscape) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(contentPadding),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                BoxWithConstraints(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .weight(0.42f)
+                ) {
+                    val slotH = (maxHeight * 0.88f).coerceIn(140.dp, 280.dp)
+                    val slotW = if (state.artworkAspectMode == ArtworkAspectMode.ADAPTIVE) {
+                        (maxWidth - 4.dp).coerceIn(140.dp, 340.dp)
+                    } else {
+                        minOf(maxWidth - 4.dp, slotH).coerceIn(140.dp, 280.dp)
+                    }
+                    IosHeroTrackArt(
+                        artworkPath = track?.artworkPath,
+                        aspectMode = state.artworkAspectMode,
+                        isForeground = state.isForeground,
+                        maxWidth = slotW,
+                        maxHeight = slotH,
+                        cornerRadius = 16.dp,
+                        onLongClick = { if (track != null) showTrackSheet = true }
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(0.58f)
+                        .fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    headerContent()
+                    trackInfoContent()
+                    seekAndTransportContent()
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(contentPadding),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                headerContent()
+
+                BoxWithConstraints(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp)
+                ) {
+                    val slotH = maxHeight.coerceIn(160.dp, 350.dp)
+                    val slotW = if (state.artworkAspectMode == ArtworkAspectMode.ADAPTIVE) {
+                        (maxWidth * 0.94f).coerceIn(160.dp, 460.dp)
+                    } else {
+                        minOf(maxWidth * 0.85f, slotH).coerceIn(160.dp, 340.dp)
+                    }
+                    IosHeroTrackArt(
+                        artworkPath = track?.artworkPath,
+                        aspectMode = state.artworkAspectMode,
+                        isForeground = state.isForeground,
+                        maxWidth = slotW,
+                        maxHeight = slotH,
+                        cornerRadius = 16.dp,
+                        onLongClick = { if (track != null) showTrackSheet = true }
+                    )
+                }
+
+                trackInfoContent()
+                Spacer(Modifier.height(12.dp))
+                seekAndTransportContent()
             }
         }
     }
