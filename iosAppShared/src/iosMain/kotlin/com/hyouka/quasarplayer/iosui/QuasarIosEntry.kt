@@ -20,7 +20,11 @@ private enum class IosDestination {
 fun MainViewController(
     stateHolder: IosUiStateHolder,
     actions: IosPlatformActions
-): UIViewController = ComposeUIViewController {
+): UIViewController = ComposeUIViewController(
+    configure = {
+        enforceStrictPlistSanityCheck = false
+    }
+) {
     val state by stateHolder.state.collectAsState()
     var destination by remember { mutableStateOf(IosDestination.LIBRARY) }
     var pendingPlaylistJump by remember { mutableStateOf<String?>(null) }
