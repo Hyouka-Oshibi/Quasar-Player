@@ -1,75 +1,87 @@
 # Quasar Player
 
-An open-source, offline-first Android music player with built-in YouTube & SoundCloud search/downloading, zero-server playlist & song sharing, and low-overhead Media3 playback.
+An open-source, offline-first multiplatform music player for **Android**, **Windows**, **macOS**, **Linux**, and **iOS / iPadOS (early preview)** with built-in YouTube & SoundCloud search/downloading, zero-server playlist sharing, external playlist importing (YouTube, SoundCloud, Spotify), and LAN Wi-Fi device sync.
 
 ## Why Quasar Player?
-- **100% Free & Offline-First:** No accounts, no subscriptions, no ads. Your tracks live directly on your phone (`Music/QuasarPlayer` or any folder you choose via SAF)—even without internet, your entire library and playlists stay playable.
-- **High-Quality Opus Audio:** Uses embedded `yt-dlp` + `FFmpeg` to grab high-bitrate Opus audio from YouTube (along with embedded artwork and metadata), while also supporting local `.mp3`, `.m4a`, `.opus`, `.ogg`, and `.webm` files.
-- **Battery-Conscious Playback:** Built on AndroidX Media3 (ExoPlayer) with hardware audio offload enabled whenever software DSP isn't active.
-- **Zero-Server Sharing:** Share full playlists or individual songs as tiny text codes over Discord, WhatsApp, or any messaging app—no cloud accounts or servers required.
+- **100% Free & Offline-First:** No accounts, no subscriptions, no ads. Your tracks live directly on your device (`Music/QuasarPlayer` or any folder you pick)—even without internet, your entire library and playlists stay playable.
+- **Multiplatform (Kotlin Multiplatform + Compose):** Native Material 3 UI shared across Android, Windows, macOS, Linux (no Electron—runs under ~300 MB RAM on Desktop), and early iOS / iPadOS builds.
+- **High-Quality Audio:** Uses embedded `yt-dlp` + `FFmpeg` for high-bitrate Opus audio on Android/Desktop (and native `.m4a` on iOS), while also supporting local `.mp3`, `.m4a`, `.opus`, `.ogg`, `.flac`, `.wav`, and `.webm` files.
+- **Battery-Conscious Playback:** AndroidX Media3 (ExoPlayer) with hardware audio offload on Android, and foreground-gated artwork decoding/animations on all platforms.
+- **Zero-Server Sharing & LAN Sync:** Share full playlists or single songs as tiny text codes over Discord/Messenger, or group devices on the same Wi-Fi to control playback and sync Sleep Mode timers.
 
 ## Honest Drawbacks
 - Downloads free audio from YouTube and SoundCloud, which goes against their platform ToS.
-- Requires downloading songs you want to keep offline (though stream preview is built in, and imported shared playlists can auto-download missing tracks).
-- SoundCloud limits free downloads to lower bitrates (~64 kbps Opus / 128 kbps MP3), so YouTube is strongly recommended for the best audio quality.
+- Requires downloading songs you want to keep offline (though stream preview is built in, and imported playlists auto-download only missing tracks).
+- SoundCloud limits free downloads to lower bitrates (~64 kbps Opus / 128 kbps MP3), so YouTube is recommended for best audio quality.
+- **iOS / iPadOS builds are still in early stages** and have not been thoroughly tested on physical iPhones yet—expect rough edges and report any issues.
 
 ---
 
 ## Features
 
 ### Search & Download
-- **Fast Native Search:** Direct Kotlin search integration for **YouTube** and **SoundCloud**, plus instant direct URL pasting (even for multi-hour mixes/videos).
-- **Stream Preview:** Tap any search result to preview the audio before downloading.
-- **Self-Updating `yt-dlp`:** Automatically checks for `yt-dlp` updates periodically, with a manual update button in Settings so extractor fixes don't require an app reinstall.
+- **Fast Native Search:** Direct search for **YouTube** and **SoundCloud**, plus instant direct URL pasting (even for multi-hour mixes/videos).
+- **Stream Preview:** Preview tracks before downloading.
+- **Self-Updating `yt-dlp`:** Built-in `yt-dlp` updater in Settings across Android, Desktop, and iOS so extractor fixes don't require reinstalling the app.
+
+### Import Playlists from YouTube, SoundCloud & Spotify
+You can import full playlists straight into Quasar Player without any login or API keys—tracks you already own are matched locally and skipped so nothing gets downloaded twice:
+- **YouTube & YouTube Music Playlists (Unlimited tracks):** Paste any public `youtube.com/playlist?list=...` or `music.youtube.com/playlist?list=...` URL directly into the **Library** or **Search** bar (or **Import Playlist**).
+- **SoundCloud Playlists / Sets (Unlimited tracks):** Paste any `soundcloud.com/.../sets/...` URL directly into the **Library** or **Search** bar.
+- **Spotify Public Playlists & Albums (1-Paste URL, up to 100 tracks):** Paste any `open.spotify.com/playlist/...` or `open.spotify.com/album/...` link directly into the **Library** or **Search** bar. Quasar Player reads the tracklist from Spotify and automatically matches & downloads each song from YouTube (using duration-aware matching to avoid 1-hour loops or covers).
+- **Large (100+ / 1,000+ Tracks) or Private Playlists (CSV Import):** Because Spotify caps public embeds at 100 tracks, you can import playlists of any size (including 1,000+ songs, private/Liked playlists, or exports from Exportify, TuneMyMusic, Soundiiz, YouTube Takeout, or custom CSVs) via CSV:
+  1. Export your playlist to `.csv` (for example with [Exportify](https://exportify.net/), or any CSV containing `Track Name` / `Title` + `Artist Name(s)` / `Artist`, or `Video ID` / `URL` columns).
+  2. In Quasar Player, open **Create Playlist → Import from CSV** (Android & iOS) or **Import Playlist → Import from CSV** (Desktop) and pick the `.csv` file.
+
+### LAN Wi-Fi Device Sync & Group Sleep Mode
+- **Multi-Device Discovery:** Automatically discovers Quasar Player instances on the same Wi-Fi (with manual IP entry fallback) across Android, Windows, macOS, Linux, and iOS.
+- **Device Groups & Remote Control:** Invite nearby devices into a sync group to view live playback status, control playback remotely, and browse/import each other's tracks and playlists.
+- **Group Sleep Mode Sync:** When a device in a sync group turns on Sleep Mode, every device in the group automatically adopts the same timer. If multiple devices already have Sleep Mode on when joining, the device that joined the group first takes priority—and any subsequent change from any device syncs to the whole group.
 
 ### Playback & Gestures
-- **Hold Next / Previous to Peek:** Long-press Skip Next or Skip Previous on the playback screen to preview the upcoming or previous song (thumbnail, title, artist, duration)—**swipe up while holding** to immediately jump to it.
-- **Play Next Queueing:** Long-press any song (in Library or inside a Playlist) while playing to queue it right after the current track—works seamlessly in both linear and shuffled queues without modifying your saved playlists.
-- **Audio Balancing (Stable Volume):** Keeps loudness consistent across tracks with **Gentle**, **Balanced**, and **Strong** presets plus a transition gate that avoids boosting track lead-in silence.
-- **Smart Audio Routing & Controls:** Automatic speaker mono downmix on built-in phone speakers (preserving stereo on headphones/Bluetooth), **Ignore Audio Focus** toggle (keep music playing while scrolling social feeds), **Sleep Timer**, **3-second Previous** rule, and full MediaSession support (lock screen, Bluetooth controls, KWGT widgets, and "Open With").
-- **Live Playback Tab:** The bottom playback tab reflects live state—showing **Pausing** when idle/paused and switching to **Playing** when audio is running.
+- **Hold / Hover Next & Previous to Peek:** Long-press Skip Next/Previous on mobile (or hover on Desktop) to preview the upcoming or previous song and jump straight to it.
+- **Adaptive Artwork Display:** Automatically adapts vertical, square, and widescreen thumbnails on the Playing screen (with smart YouTube letterbox/pillarbox detection), or lock to Square in Settings.
+- **Play Next Queueing:** Queue any song right after the current track without editing saved playlists.
+- **Audio Balancing (Stable Volume) & Smart Controls:** Gentle/Balanced/Strong loudness leveling, **Ignore Audio Focus** toggle (Android & iOS—keep music playing over social feeds), **Sleep Mode**, **3-second Previous** rule, and native OS media controls (Lock Screen / Bluetooth / system media keys).
 
 ### Library & Playlists
-- **Pinned Playlists & Custom Order:** Long-press any playlist to **Pin to Top**, **Edit** (name, optional author, and mixtape note), **Share**, or **Delete**. Drag pinned playlists to set a permanent custom order.
-- **Smooth Reordering:** Root-coordinate drag-to-reorder for playlist songs with smooth placement animations, edge-safe drag handles, lively mauve auto-scroll edge fades, and a 1-tap **Move to Top of Playlist** shortcut.
-- **In-Playlist Search & Find in Playlists:** Search inside any playlist, highlight the currently playing song across Library & Playlists, and use **Find in Playlists** on any song to see every playlist it belongs to (`Track #N of M`) and scroll straight to it.
-- **Quick Navigation:** Tap the active playlist name on top of the playback screen to jump straight to that playlist, or long-press the album art / song title for full track actions plus **Show in Playlist** / **Show in Library**.
-- **Library Tools:** Multi-select batch actions, custom SAF folder picker, library rescan, and a built-in broken-file integrity checker.
+- **Pinned Playlists & Custom Order:** Pin playlists to the top, set optional author/mixtape notes, drag-to-reorder tracks, and display the first track's cover on playlist icons.
+- **In-Playlist Search & Quick Jump:** Highlight the currently playing track across Library & Playlists, use **Find in Playlists**, tap the playlist name on the Playing screen to jump to it, or click/long-press the song title/art for quick actions.
+- **Library Tools:** Multi-select batch actions, custom music folder picker (Android SAF / Desktop / iOS Files), library rescan, and file integrity checker.
 
 ### Zero-Server Song & Playlist Sharing (`QPL` / `QTR`)
-- **Tiny Text Share Codes:** Share a 50-song playlist in ~700 characters—fits comfortably inside a single Discord or chat message, with optional playlist author and note metadata.
-- **Native Messaging Share Sheet:** Opens Android's Share Sheet directly with Copy and messaging apps front and center (filtering out file/cloud-storage apps like Google Drive).
-- **Smart Code Detection & Overlap Matching:** Paste any shared song (`QTR1`) or playlist (`QPL1`/`QPL2`)—even wrapped inside a chat message—into the **Library** or **Online Search** bar (or **Create Playlist -> Import from Clipboard**):
-  - Automatically matches tracks you already own (by source ID, filename / Opus `purl` tag, or metadata) so nothing gets re-downloaded.
-  - Shows a rich preview (first song thumbnail, track count, total duration, author/note) and batch-downloads only the missing YouTube/SoundCloud tracks in the background while preserving original track order.
+- **Tiny Text Share Codes:** Share a 50-song playlist in ~700 characters inside a single Discord or chat message, with optional author and note metadata.
+- **Smart Overlap Matching:** Paste any `QTR1` / `QPL1` / `QPL2` code into the **Library** or **Search** bar to preview and download only the songs you don't already own.
 
 ### Built-In App Updates
-- Automatically checks [GitHub Releases](https://github.com/Hyouka-Oshibi/Quasar-Player/releases) on launch when connected to Wi-Fi (with a **Skip** option per version), plus manual checking in Settings.
-- Downloads new release APKs in-app with a progress bar and launches Android's installer directly.
+- Automatically checks [GitHub Releases](https://github.com/Hyouka-Oshibi/Quasar-Player/releases) (with automatic web-release fallback if GitHub API rate-limits shared IPs) and downloads updates directly on Android & Desktop.
 
 ---
 
 ## Tech Stack
-- **Language & UI:** Kotlin, Jetpack Compose, Material 3
-- **Playback:** AndroidX Media3 (ExoPlayer + MediaSessionService) with hardware audio offload & custom PCM `AudioProcessor`
-- **Extraction & Tagging:** Embedded `yt-dlp` + `FFmpeg` (`youtubedl-android`), OkHttp, Moshi, JAudioTagger, and native Opus `OpusTags` parsing
-- **Storage & Settings:** Jetpack DataStore Preferences, JSON library index, portable `.m3u` playlists, and Android Storage Access Framework (SAF)
+- **Shared Core (KMP):** Kotlin Multiplatform (`:shared`), `kotlinx.serialization`, Ktor (`OkHttp` on JVM/Android, `Darwin` on iOS)
+- **UI:** Jetpack Compose & Compose Multiplatform Material 3 (Android, Desktop, iOS/iPadOS)
+- **Playback:** AndroidX Media3 / ExoPlayer (Android), FFmpeg + Java Sound (Desktop), AVPlayer + MediaPlayer (iOS)
+- **Extraction & Tagging:** `yt-dlp` (`youtubedl-android`, Desktop binary, `ytdlp-apple` on iOS), FFmpeg, OkHttp, Moshi, and pure-Kotlin Ogg `OpusTags` parsing
 
 ## Installation
 
-### For Listeners
-1. Download the latest `.apk` from [GitHub Releases](https://github.com/Hyouka-Oshibi/Quasar-Player/releases).
-2. Tap the downloaded APK on your Android device (Android 8.0 / API 26+) to install. *(You may need to allow "Install unknown apps" in Android settings.)*
-3. Future updates can be installed directly from inside the app via the built-in GitHub updater.
+Download the latest release from [GitHub Releases](https://github.com/Hyouka-Oshibi/Quasar-Player/releases):
 
-### For Developers
-Clone the repository, open it in Android Studio (JDK 17+), and run or build with Gradle:
+- **Android (8.0+):** Download `QuasarPlayer.<version>.apk` and tap to install *(allow "Install unknown apps" if prompted)*.
+- **Windows (x64):** Download `QuasarPlayer-<version>-windows-x64.msi` and run the installer. *(If SmartScreen warns about an unrecognized publisher, click **More info → Run anyway**.)*
+- **macOS (Apple Silicon / Intel):** Download the matching `.dmg`, drag **Quasar Player** into Applications, and if Gatekeeper blocks first launch run `xattr -cr "/Applications/Quasar Player.app"` once in Terminal.
+- **Linux (x64):** Download `QuasarPlayer-<version>-linux-x64.deb` and install with `sudo apt install ./QuasarPlayer-<version>-linux-x64.deb`.
+- **iOS / iPadOS (16.0+, early preview):** Download `QuasarPlayer-<version>-ios.ipa` (ad-hoc signed) and sideload via **AltStore**, **SideStore**, **Sideloadly**, or **TrollStore**.
+
+### Building from Source
+Clone the repository (JDK 21+) and run:
 ```bash
-./gradlew testDebugUnitTest assembleDebug
+./gradlew :shared:jvmTest :desktop:test :app:testDebugUnitTest
 ```
 
 ## Contributing
-Pull requests are welcome! Focus areas include extractor maintenance, Compose UI polish, playback efficiency, and playlist/sharing enhancements. Please keep modifications aligned with the existing Kotlin style and low-overhead playback design.
+Pull requests are welcome! Focus areas include extractor maintenance, Compose Multiplatform UI polish, iOS real-device testing, and playback efficiency.
 
 ## License
 Licensed under the GNU General Public License v3.0 (GPLv3). See [LICENSE](LICENSE) for details.

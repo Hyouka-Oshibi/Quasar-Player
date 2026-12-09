@@ -377,10 +377,26 @@ final class IosDownloader: ObservableObject {
             if let matched = slot as? ImportTrackSlot.Matched {
                 orderedTrackIds.append(matched.existingTrack.id)
             } else if let missing = slot as? ImportTrackSlot.MissingDownloadable {
-                let targetUrl = resolveDownloadUrl(for: missing.item)
                 let label = resolveDisplayLabel(for: missing.item)
                 importState.currentTitle = label
-                if let url = targetUrl {
+                if let queryItem = missing.item as? SharedTrackItem.SearchQuery {
+                    let q = ExternalPlaylistParser.shared.buildSearchQueryString(
+                        title: queryItem.title,
+                        artist: queryItem.artist
+                    )
+                    if let candidates = try? await search(query: q, source: .youtube),
+                       let picked = ExternalPlaylistParser.shared.pickBestYouTubeMatch(
+                           candidates: candidates,
+                           title: queryItem.title,
+                           artist: queryItem.artist,
+                           durationSec: queryItem.durationSec
+                       ),
+                       let downloaded = await download(result: picked) {
+                        orderedTrackIds.append(downloaded.id)
+                    } else {
+                        failed.append((label, missing.item, "No matching YouTube track found"))
+                    }
+                } else if let url = resolveDownloadUrl(for: missing.item) {
                     let res = SearchResult(
                         id: resolveSourceId(for: missing.item),
                         title: label,
@@ -462,8 +478,102 @@ final class IosDownloader: ObservableObject {
         if let yt = item as? SharedTrackItem.YouTube { return "YouTube \(yt.videoId)" }
         if let sc = item as? SharedTrackItem.SoundCloudId { return "SoundCloud \(sc.trackId)" }
         if let direct = item as? SharedTrackItem.DirectUrl { return direct.url }
+        if let sq = item as? SharedTrackItem.SearchQuery {
+            if let a = sq.artist, !a.isEmpty { return "\(sq.title) — \(a)" }
+            return sq.title
+        }
         if let local = item as? SharedTrackItem.LocalFallback { return local.title }
         return "Track"
+    }
+
+    func fetchExternalPlaylist(url rawUrl: String) async -> (SharedPlaylist?, String?) {
+        guard let link = ExternalPlaylistParser.shared.detectPlaylistUrl(rawInput: rawUrl) else {
+            return (nil, "Unsupported playlist URL")
+        }
+        if link.platform == .spotify {
+            let type = link.spotifyType ?? "playlist"
+            guard let id = link.spotifyId,
+                  let embedURL = URL(string: "https://open.spotify.com/embed/\(type)/\(id)") else {
+                return (nil, "Invalid Spotify link")
+            }
+            do {
+                var req = URLRequest(url: embedURL)
+                req.timeoutInterval = 20
+                req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200...299).contains(code),
+                      let html = String(data: data, encoding: .utf8) else {
+                    return (nil, "Spotify returned HTTP \(code)")
+                }
+                if let parsed = ExternalPlaylistParser.shared.parseSpotifyEmbedHtml(html: html) {
+                    return (parsed, nil)
+                }
+                return (nil, "Could not read Spotify playlist (it may be private or empty)")
+            } catch {
+                return (nil, error.localizedDescription)
+            }
+        }
+
+        let targetUrl = link.url
+        let isSoundCloud = (link.platform == .soundcloud)
+        return await Task.detached(priority: .userInitiated) {
+            do {
+                let out = try YTDLP.shared.run([
+                    "--flat-playlist",
+                    "--no-warnings",
+                    "-J",
+                    targetUrl
+                ])
+                guard out.code == 0,
+                      let data = out.stdout.data(using: .utf8),
+                      let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    return (nil, out.errorMessage ?? "Could not extract playlist")
+                }
+                let name = ((root["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                    ?? (isSoundCloud ? "SoundCloud Playlist" : "YouTube Playlist")
+                let author = ((root["uploader"] as? String) ?? (root["channel"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let entries = (root["entries"] as? [[String: Any]]) ?? []
+
+                var items: [SharedTrackItem] = []
+                var totalDurationSec: Int64 = 0
+                for entry in entries {
+                    let id = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let webpage = ((entry["webpage_url"] as? String) ?? (entry["url"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let dur = Int64(max(0.0, (entry["duration"] as? Double) ?? Double((entry["duration"] as? Int) ?? 0)))
+                    totalDurationSec += dur
+
+                    if !isSoundCloud {
+                        let ytId: String? = (id.count == 11 && !id.contains("/"))
+                            ? id
+                            : PlaylistShareCodec.shared.extractYouTubeIdFromUrl(url: webpage)
+                        if let ytId, !ytId.isEmpty {
+                            items.append(SharedTrackItem.YouTube(videoId: ytId))
+                        }
+                    } else {
+                        let cleanNum = id.components(separatedBy: ".").first ?? ""
+                        if cleanNum.count >= 5 && cleanNum.allSatisfy({ $0.isNumber }) {
+                            items.append(SharedTrackItem.SoundCloudId(trackId: cleanNum))
+                        } else if webpage.hasPrefix("http://") || webpage.hasPrefix("https://") {
+                            items.append(SharedTrackItem.DirectUrl(url: webpage))
+                        }
+                    }
+                }
+                guard !items.isEmpty else {
+                    return (nil, "Playlist is empty or private")
+                }
+                let shared = SharedPlaylist(
+                    name: name,
+                    items: items,
+                    author: author,
+                    note: nil,
+                    totalDurationSec: totalDurationSec > 0 ? KotlinLong(value: totalDurationSec) : nil
+                )
+                return (shared, nil)
+            } catch {
+                return (nil, error.localizedDescription)
+            }
+        }.value
     }
 
     private func resolveThumbnailUrl(for item: SharedTrackItem) -> String? {

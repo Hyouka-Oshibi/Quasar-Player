@@ -41,7 +41,7 @@ sealed class DesktopUpdateResult {
 }
 
 object DesktopUpdateChecker {
-    const val CURRENT_VERSION = "0.10.2"
+    const val CURRENT_VERSION = "0.10.3"
     private const val REPO_SLUG = "Hyouka-Oshibi/Quasar-Player"
     private const val RELEASES_API = "https://api.github.com/repos/$REPO_SLUG/releases/latest"
     private const val RELEASES_WEB_LATEST = "https://github.com/$REPO_SLUG/releases/latest"

@@ -250,6 +250,53 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
         }
     }
 
+    nonisolated func importExternalPlaylistUrl(url: String, onDone: @escaping (SharedPlaylist?, String?) -> Void) {
+        Task { @MainActor in
+            let (shared, err) = await downloader.fetchExternalPlaylist(url: url)
+            onDone(shared, err)
+        }
+    }
+
+    nonisolated func pickCsvPlaylist(onDone: @escaping (SharedPlaylist?, String?) -> Void) {
+        Task { @MainActor in
+            guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                  let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else {
+                onDone(nil, "Unable to present file picker")
+                return
+            }
+            let picker = UIDocumentPickerViewController(
+                forOpeningContentTypes: [.commaSeparatedText, .plainText],
+                asCopy: true
+            )
+            picker.allowsMultipleSelection = false
+            let delegate = FolderPickerDelegate { [weak self] url in
+                self?.activeFolderPickerDelegate = nil
+                guard let url else {
+                    onDone(nil, nil)
+                    return
+                }
+                do {
+                    let content = try String(contentsOf: url, encoding: .utf8)
+                    if let parsed = ExternalPlaylistParser.shared.parseCsvPlaylist(
+                        csvContent: content,
+                        fallbackName: url.lastPathComponent
+                    ) {
+                        onDone(parsed, nil)
+                    } else {
+                        onDone(nil, "Could not find track columns in \(url.lastPathComponent)")
+                    }
+                } catch {
+                    onDone(nil, "Could not read CSV: \(error.localizedDescription)")
+                }
+            }
+            self.activeFolderPickerDelegate = delegate
+            picker.delegate = delegate
+            var top = root
+            while let presented = top.presentedViewController { top = presented }
+            top.present(picker, animated: true)
+        }
+    }
+
     nonisolated func dismissImportSummary() {
         Task { @MainActor in downloader.importState.summaryMessage = nil }
     }

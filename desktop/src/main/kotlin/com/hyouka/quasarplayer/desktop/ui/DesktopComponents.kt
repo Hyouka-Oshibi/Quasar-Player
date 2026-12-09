@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.MusicNote
@@ -776,13 +777,38 @@ fun DesktopImportPlaylistDialog(
     initialText: String = "",
     libraryTracks: List<Track>,
     libraryRepository: DesktopLibraryRepository,
+    sourceExtractor: com.hyouka.quasarplayer.desktop.DesktopSourceExtractor,
     onDismiss: () -> Unit,
     onConfirmImport: (plan: PlaylistImportPlan, playlistName: String) -> Unit
 ) {
     var rawInput by remember { mutableStateOf(initialText) }
-    val decoded = remember(rawInput) { PlaylistShareCodec.decode(rawInput) }
-    val plan = remember(decoded, libraryTracks) {
-        decoded?.let {
+    val decodedCode = remember(rawInput) { PlaylistShareCodec.decode(rawInput) }
+    val externalLink = remember(rawInput, decodedCode) {
+        if (decodedCode == null) com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl(rawInput) else null
+    }
+    var externalShared by remember { mutableStateOf<com.hyouka.quasarplayer.data.SharedPlaylist?>(null) }
+    var externalLoading by remember { mutableStateOf(false) }
+    var externalError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(externalLink) {
+        if (externalLink == null) {
+            externalLoading = false
+            externalError = null
+            if (decodedCode != null) externalShared = null
+            return@LaunchedEffect
+        }
+        externalShared = null
+        externalError = null
+        externalLoading = true
+        val res = sourceExtractor.extractExternalPlaylist(externalLink)
+        externalLoading = false
+        res.onSuccess { externalShared = it }
+            .onFailure { externalError = it.message ?: "Failed to load playlist" }
+    }
+
+    val effectiveShared = decodedCode ?: externalShared
+    val plan = remember(effectiveShared, libraryTracks) {
+        effectiveShared?.let {
             PlaylistShareCodec.buildImportPlan(
                 shared = it,
                 libraryTracks = libraryTracks,
@@ -790,18 +816,24 @@ fun DesktopImportPlaylistDialog(
             )
         }
     }
-    var customName by remember(decoded?.name) { mutableStateOf(decoded?.name.orEmpty()) }
+    var customName by remember(effectiveShared?.name) { mutableStateOf(effectiveShared?.name.orEmpty()) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = QuasarShapes.Container,
-        title = { Text("Import Shared Playlist") },
+        title = { Text("Import Playlist") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.widthIn(min = 380.dp)) {
                 OutlinedTextField(
                     value = rawInput,
-                    onValueChange = { rawInput = it },
-                    label = { Text("Paste QPL1 / QPL2 code or message") },
+                    onValueChange = {
+                        rawInput = it
+                        if (it.isBlank()) {
+                            externalShared = null
+                            externalError = null
+                        }
+                    },
+                    label = { Text("Paste QPL code or YouTube / SoundCloud / Spotify playlist URL") },
                     maxLines = 4,
                     shape = QuasarShapes.Control,
                     trailingIcon = {
@@ -814,7 +846,48 @@ fun DesktopImportPlaylistDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (plan != null) {
+                OutlinedButton(
+                    onClick = {
+                        val chooser = javax.swing.JFileChooser().apply {
+                            dialogTitle = "Select CSV Playlist"
+                            fileFilter = javax.swing.filechooser.FileNameExtensionFilter("CSV Playlist Files (*.csv)", "csv")
+                        }
+                        if (chooser.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
+                            val file = chooser.selectedFile
+                            try {
+                                val parsed = com.hyouka.quasarplayer.data.ExternalPlaylistParser.parseCsvPlaylist(
+                                    csvContent = file.readText(Charsets.UTF_8),
+                                    fallbackName = file.name
+                                )
+                                if (parsed != null) {
+                                    rawInput = ""
+                                    externalError = null
+                                    externalShared = parsed
+                                } else {
+                                    externalError = "Could not find track columns in ${file.name}"
+                                }
+                            } catch (e: Exception) {
+                                externalError = "Failed to read CSV: ${e.message}"
+                            }
+                        }
+                    },
+                    shape = QuasarShapes.Control,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Import from CSV")
+                }
+
+                if (externalLoading) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(
+                            "Fetching ${externalLink?.platform?.name?.lowercase()?.replaceFirstChar { it.uppercase() } ?: ""} playlist...",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                } else if (plan != null) {
                     OutlinedTextField(
                         value = customName,
                         onValueChange = { customName = it },
@@ -849,9 +922,15 @@ fun DesktopImportPlaylistDialog(
                             }
                         }
                     }
+                } else if (!externalError.isNullOrBlank()) {
+                    Text(
+                        externalError!!,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 } else if (rawInput.isNotBlank()) {
                     Text(
-                        "No valid Quasar playlist code (QPL1 / QPL2) found in input.",
+                        "No valid Quasar code (QPL1 / QPL2) or YouTube / SoundCloud / Spotify playlist URL found.",
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall
                     )

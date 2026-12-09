@@ -136,4 +136,76 @@ class SharedCommonTest {
         assertEquals(false, bTurnsOff.enabled)
         assertEquals(2L, bTurnsOff.revision)
     }
+
+    @Test
+    fun externalPlaylistUrlDetectionAndCsvAndSpotifyEmbedParsing() {
+        val ytPl = com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl(
+            "https://music.youtube.com/playlist?list=PL1234567890abcdef"
+        )
+        assertNotNull(ytPl)
+        assertEquals(com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.YOUTUBE, ytPl.platform)
+
+        // Single video or auto-mix radio should NOT trigger playlist import
+        assertEquals(
+            null,
+            com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        )
+        assertEquals(
+            null,
+            com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ")
+        )
+
+        val scPl = com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl(
+            "https://soundcloud.com/artist-name/sets/chill-vibes"
+        )
+        assertNotNull(scPl)
+        assertEquals(com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SOUNDCLOUD, scPl.platform)
+
+        val spPl = com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl(
+            "https://open.spotify.com/intl-en/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc"
+        )
+        assertNotNull(spPl)
+        assertEquals(com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SPOTIFY, spPl.platform)
+        assertEquals("playlist", spPl.spotifyType)
+        assertEquals("37i9dQZF1DXcBWIGoYBM5M", spPl.spotifyId)
+
+        val sampleEmbed = """
+            <html><body><script id="__NEXT_DATA__" type="application/json">
+            {"props":{"pageProps":{"state":{"data":{"entity":{"name":"Late Night Drive","subtitle":"Hyouka","trackList":[
+              {"title":"Nightcall","subtitle":"Kavinsky","duration":258000},
+              {"title":"Blinding Lights","subtitle":"The\u00A0Weeknd","duration":200040}
+            ]}}}}}}
+            </script></body></html>
+        """.trimIndent()
+        val spParsed = com.hyouka.quasarplayer.data.ExternalPlaylistParser.parseSpotifyEmbedHtml(sampleEmbed)
+        assertNotNull(spParsed)
+        assertEquals("Late Night Drive", spParsed.name)
+        assertEquals("Hyouka", spParsed.author)
+        assertEquals(2, spParsed.items.size)
+        val firstItem = spParsed.items[0] as com.hyouka.quasarplayer.data.SharedTrackItem.SearchQuery
+        assertEquals("Nightcall", firstItem.title)
+        assertEquals("Kavinsky", firstItem.artist)
+        assertEquals(258L, firstItem.durationSec)
+
+        // Exportify CSV parsing (quoted commas, BOM, semicolon artists)
+        val csv = "\uFEFFTrack URI,Track Name,Artist Name(s),Duration (ms)\r\n" +
+            "spotify:track:1,\"Hello, World\",Artist A;Artist B,215000\r\n" +
+            "spotify:track:2,Simple Song,Solo Artist,180000\r\n"
+        val csvParsed = com.hyouka.quasarplayer.data.ExternalPlaylistParser.parseCsvPlaylist(csv, "my_1000_songs.csv")
+        assertNotNull(csvParsed)
+        assertEquals("my 1000 songs", csvParsed.name)
+        assertEquals(2, csvParsed.items.size)
+        val csvItem0 = csvParsed.items[0] as com.hyouka.quasarplayer.data.SharedTrackItem.SearchQuery
+        assertEquals("Hello, World", csvItem0.title)
+        assertEquals("Artist A, Artist B", csvItem0.artist)
+        assertEquals(215L, csvItem0.durationSec)
+
+        // Smart YouTube matcher prefers close duration over 1-hour loop
+        val candidates = listOf(
+            com.hyouka.quasarplayer.source.SearchResult("loop1", "Nightcall (1 Hour Loop)", "Random", 3_600_000L, null, com.hyouka.quasarplayer.source.SourceType.YOUTUBE, "https://youtu.be/loop1"),
+            com.hyouka.quasarplayer.source.SearchResult("good1", "Nightcall", "Kavinsky - Topic", 258_000L, null, com.hyouka.quasarplayer.source.SourceType.YOUTUBE, "https://youtu.be/good1")
+        )
+        val picked = com.hyouka.quasarplayer.data.ExternalPlaylistParser.pickBestYouTubeMatch(candidates, "Nightcall", "Kavinsky", 258L)
+        assertEquals("good1", picked?.id)
+    }
 }

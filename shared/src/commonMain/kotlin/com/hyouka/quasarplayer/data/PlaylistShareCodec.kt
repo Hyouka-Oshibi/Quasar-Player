@@ -9,6 +9,11 @@ sealed class SharedTrackItem {
     data class YouTube(val videoId: String) : SharedTrackItem()
     data class SoundCloudId(val trackId: String) : SharedTrackItem()
     data class DirectUrl(val url: String) : SharedTrackItem()
+    data class SearchQuery(
+        val title: String,
+        val artist: String?,
+        val durationSec: Long = 0L
+    ) : SharedTrackItem()
     data class LocalFallback(
         val title: String,
         val artist: String?,
@@ -187,6 +192,10 @@ object PlaylistShareCodec {
             is SharedTrackItem.YouTube -> "y:${item.videoId}"
             is SharedTrackItem.SoundCloudId -> "s:${item.trackId}"
             is SharedTrackItem.DirectUrl -> "u:${base64UrlEncode(item.url)}"
+            is SharedTrackItem.SearchQuery -> {
+                val payload = "${item.title}\t${item.artist.orEmpty()}\t${item.durationSec}"
+                "l:${base64UrlEncode(payload)}"
+            }
             is SharedTrackItem.LocalFallback -> {
                 val payload = "${item.title}\t${item.artist.orEmpty()}\t${item.durationSec}"
                 "l:${base64UrlEncode(payload)}"
@@ -485,6 +494,14 @@ object PlaylistShareCodec {
                     val ytId = extractYouTubeIdFromUrl(item.url)
                     val match = (if (ytId != null) byYtId[ytId] else null)
                         ?: byNormalizedUrl[normalizeUrl(item.url)]
+                    if (match != null) ImportTrackSlot.Matched(item, match)
+                    else ImportTrackSlot.MissingDownloadable(item)
+                }
+                is SharedTrackItem.SearchQuery -> {
+                    val match = findFuzzyLocalMatch(
+                        SharedTrackItem.LocalFallback(item.title, item.artist, item.durationSec),
+                        libraryTracks
+                    )
                     if (match != null) ImportTrackSlot.Matched(item, match)
                     else ImportTrackSlot.MissingDownloadable(item)
                 }

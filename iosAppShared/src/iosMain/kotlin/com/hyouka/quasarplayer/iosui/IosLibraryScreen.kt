@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.hyouka.quasarplayer.data.ExternalPlaylistParser
 import com.hyouka.quasarplayer.data.Playlist
 import com.hyouka.quasarplayer.data.PlaylistShareCodec
 import com.hyouka.quasarplayer.data.SharedPlaylist
@@ -52,6 +53,7 @@ fun IosLibraryScreen(
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var detectedSharedPlaylist by remember { mutableStateOf<SharedPlaylist?>(null) }
     var detectedSharedTrack by remember { mutableStateOf<SharedTrack?>(null) }
+    var externalFetchError by remember { mutableStateOf<String?>(null) }
     var sheetTrack by remember { mutableStateOf<Track?>(null) }
     var playlistDialogTrack by remember { mutableStateOf<Track?>(null) }
 
@@ -123,6 +125,18 @@ fun IosLibraryScreen(
                         onSearchQueryChange("")
                         keyboardController?.hide()
                         detectedSharedPlaylist = decodedPlaylist
+                        return@OutlinedTextField
+                    }
+
+                    val extLink = ExternalPlaylistParser.detectPlaylistUrl(newQuery)
+                    if (extLink != null) {
+                        onSearchQueryChange("")
+                        keyboardController?.hide()
+                        externalFetchError = null
+                        actions.importExternalPlaylistUrl(extLink.url) { shared, err ->
+                            if (shared != null) detectedSharedPlaylist = shared
+                            else if (!err.isNullOrBlank()) externalFetchError = err
+                        }
                         return@OutlinedTextField
                     }
 
@@ -341,13 +355,29 @@ fun IosLibraryScreen(
             onDismissRequest = { showCreatePlaylist = false },
             title = { Text("Create Playlist") },
             text = {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Playlist Name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Playlist Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            showCreatePlaylist = false
+                            actions.pickCsvPlaylist { shared, err ->
+                                if (shared != null) detectedSharedPlaylist = shared
+                                else if (!err.isNullOrBlank()) externalFetchError = err
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Import from CSV")
+                    }
+                }
             },
             confirmButton = {
                 Button(
@@ -367,7 +397,18 @@ fun IosLibraryScreen(
         AlertDialog(
             onDismissRequest = { detectedSharedPlaylist = null },
             title = { Text("Import Playlist") },
-            text = { Text("Import '${pendingPl.name}' (${pendingPl.items.size} tracks)?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Import '${pendingPl.name}' (${pendingPl.items.size} tracks)?")
+                    if (!pendingPl.note.isNullOrBlank()) {
+                        Text(
+                            pendingPl.note!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
             confirmButton = {
                 Button(onClick = {
                     actions.importSharedPlaylist(pendingPl)
@@ -376,6 +417,17 @@ fun IosLibraryScreen(
             },
             dismissButton = {
                 TextButton(onClick = { detectedSharedPlaylist = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    externalFetchError?.let { err ->
+        AlertDialog(
+            onDismissRequest = { externalFetchError = null },
+            title = { Text("Playlist Import Failed") },
+            text = { Text(err) },
+            confirmButton = {
+                TextButton(onClick = { externalFetchError = null }) { Text("OK") }
             }
         )
     }

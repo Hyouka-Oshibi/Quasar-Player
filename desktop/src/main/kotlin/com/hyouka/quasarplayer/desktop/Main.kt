@@ -724,6 +724,7 @@ private fun QuasarDesktopApp(
                 initialText = initial,
                 libraryTracks = tracks,
                 libraryRepository = libraryRepository,
+                sourceExtractor = sourceExtractor,
                 onDismiss = { importDialogInitialText = null },
                 onConfirmImport = { plan, name ->
                     playlistImporter.startImport(plan, name)
@@ -770,6 +771,7 @@ private fun QuasarDesktopApp(
                             is SharedTrackItem.YouTube -> sourceExtractor.resolveYouTubeTrackById(item.videoId)
                             is SharedTrackItem.SoundCloudId -> sourceExtractor.resolveSoundCloudTrackById(item.trackId)
                             is SharedTrackItem.DirectUrl -> sourceExtractor.parseDirectUrl(item.url)
+                            is SharedTrackItem.SearchQuery -> sourceExtractor.resolveSearchQuery(item.title, item.artist, item.durationSec)
                             is SharedTrackItem.LocalFallback -> null
                         }
                         if (sr == null) {

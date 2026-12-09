@@ -720,7 +720,8 @@ fun DesktopUpdateDialog(
                     val prog = downloadProgress
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         val statusText = if (prog != null && prog.totalBytes > 0L) {
-                            "Downloading... ${(prog.fraction * 100).toInt()}% (%.1f / %.1f MB)".format(
+                            "Downloading... %d%% (%.1f / %.1f MB)".format(
+                                (prog.fraction * 100).toInt(),
                                 prog.downloadedBytes / (1024.0 * 1024.0),
                                 prog.totalBytes / (1024.0 * 1024.0)
                             )

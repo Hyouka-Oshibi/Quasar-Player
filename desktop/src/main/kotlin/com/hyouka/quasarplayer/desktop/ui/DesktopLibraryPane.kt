@@ -627,9 +627,12 @@ fun DesktopLibraryPane(
                         }
                     }
 
-                    // Smart share-code detection card in Library search bar
+                    // Smart share-code & external playlist URL detection card in Library search bar
                     val detectedPlaylist = remember(searchQuery) { PlaylistShareCodec.decode(searchQuery) }
                     val detectedTrack = remember(searchQuery) { PlaylistShareCodec.decodeTrack(searchQuery) }
+                    val detectedExternalPlaylist = remember(searchQuery, detectedPlaylist) {
+                        if (detectedPlaylist == null) com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl(searchQuery) else null
+                    }
                     if (detectedPlaylist != null) {
                         Card(
                             shape = QuasarShapes.Control,
@@ -652,6 +655,39 @@ fun DesktopLibraryPane(
                                         val code = searchQuery
                                         searchQuery = ""
                                         onOpenImportPlaylist(code)
+                                    }
+                                ) {
+                                    Text("Import")
+                                }
+                            }
+                        }
+                    } else if (detectedExternalPlaylist != null) {
+                        Card(
+                            shape = QuasarShapes.Control,
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    val label = when (detectedExternalPlaylist.platform) {
+                                        com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.YOUTUBE -> "YouTube Playlist"
+                                        com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SOUNDCLOUD -> "SoundCloud Playlist"
+                                        com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SPOTIFY -> "Spotify Playlist"
+                                    }
+                                    Text("$label Detected", fontWeight = FontWeight.SemiBold)
+                                    Text("Import & download missing tracks", style = MaterialTheme.typography.bodySmall)
+                                }
+                                Button(
+                                    shape = QuasarShapes.Control,
+                                    onClick = {
+                                        val url = detectedExternalPlaylist.url
+                                        searchQuery = ""
+                                        onOpenImportPlaylist(url)
                                     }
                                 ) {
                                     Text("Import")
@@ -771,7 +807,10 @@ fun DesktopLibraryPane(
                             shape = QuasarShapes.Control,
                             onClick = {
                                 val clip = readClipboardText().orEmpty()
-                                val initial = if (PlaylistShareCodec.decode(clip) != null) clip else ""
+                                val initial = if (
+                                    PlaylistShareCodec.decode(clip) != null ||
+                                    com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl(clip) != null
+                                ) clip else ""
                                 onOpenImportPlaylist(initial)
                             }
                         ) {

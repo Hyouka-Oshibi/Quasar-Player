@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.hyouka.quasarplayer.data.ExternalPlaylistParser
 import com.hyouka.quasarplayer.data.LibraryRepository
 import com.hyouka.quasarplayer.data.Playlist
 import com.hyouka.quasarplayer.data.PlaylistImportPlan
@@ -75,6 +76,7 @@ fun SearchScreen(
     var detectedSharedTrack by remember { mutableStateOf<SharedTrack?>(null) }
     var pendingImportPlan by remember { mutableStateOf<PlaylistImportPlan?>(null) }
     var pendingImportName by remember { mutableStateOf("") }
+    var isFetchingExternalPlaylist by remember { mutableStateOf(false) }
     var existingPlaylists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
     val activeDownloads by downloader.activeDownloads.collectAsState()
 
@@ -153,6 +155,40 @@ fun SearchScreen(
                             existingPlaylists = loadedPlaylists
                             pendingImportName = suggestedName
                             pendingImportPlan = plan
+                        }
+                    }
+                    return@OutlinedTextField
+                }
+
+                val externalPlaylist = ExternalPlaylistParser.detectPlaylistUrl(newQuery)
+                if (externalPlaylist != null && !isFetchingExternalPlaylist) {
+                    searchQuery = ""
+                    libraryRepository.savedSearchQuery = ""
+                    keyboardController?.hide()
+                    isFetchingExternalPlaylist = true
+                    Toast.makeText(
+                        context,
+                        "Loading ${externalPlaylist.platform.name.lowercase().replaceFirstChar { it.uppercase() }} playlist...",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    scope.launch(Dispatchers.IO) {
+                        val res = sourceExtractor.extractExternalPlaylist(externalPlaylist)
+                        val loadedTracks = libraryRepository.loadCachedIndex()
+                        val loadedPlaylists = libraryRepository.listPlaylists()
+                        withContext(Dispatchers.Main) {
+                            isFetchingExternalPlaylist = false
+                            res.onSuccess { shared ->
+                                val plan = PlaylistShareCodec.buildImportPlan(
+                                    shared = shared,
+                                    libraryTracks = loadedTracks,
+                                    readPurl = { libraryRepository.readOpusPurl(it) }
+                                )
+                                existingPlaylists = loadedPlaylists
+                                pendingImportName = libraryRepository.generateUniquePlaylistName(shared.name, loadedPlaylists)
+                                pendingImportPlan = plan
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "Could not load playlist", Toast.LENGTH_LONG).show()
+                            }
                         }
                     }
                     return@OutlinedTextField

@@ -60,6 +60,8 @@ import androidx.compose.ui.zIndex
 import org.burnoutcrew.reorderable.*
 import com.hyouka.quasarplayer.LibraryJumpRequest
 import com.hyouka.quasarplayer.data.DeleteResult
+import com.hyouka.quasarplayer.data.ExternalPlaylistLink
+import com.hyouka.quasarplayer.data.ExternalPlaylistParser
 import com.hyouka.quasarplayer.data.LibraryRepository
 import com.hyouka.quasarplayer.data.Playlist
 import com.hyouka.quasarplayer.data.PlaylistImportPlan
@@ -162,7 +164,80 @@ fun LibraryScreen(
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var pendingImportPlan by remember { mutableStateOf<PlaylistImportPlan?>(null) }
     var pendingImportName by remember { mutableStateOf("") }
+    var isFetchingExternalPlaylist by remember { mutableStateOf(false) }
     var showImportReportDialog by remember { mutableStateOf(false) }
+
+    val openSharedPlaylistPreview: (com.hyouka.quasarplayer.data.SharedPlaylist, String?) -> Unit = { decoded, overrideName ->
+        scope.launch(Dispatchers.IO) {
+            val currentTracks = libraryRepository.loadCachedIndex().ifEmpty { tracks }
+            val plan = PlaylistShareCodec.buildImportPlan(
+                shared = decoded,
+                libraryTracks = currentTracks,
+                readPurl = { libraryRepository.readOpusPurl(it) }
+            )
+            val typed = overrideName?.trim()?.removeSuffix(".m3u")?.trim().orEmpty()
+            val suggestedName = if (typed.isNotEmpty()) {
+                typed
+            } else {
+                libraryRepository.generateUniquePlaylistName(decoded.name, playlists)
+            }
+            withContext(Dispatchers.Main) {
+                pendingImportName = suggestedName
+                pendingImportPlan = plan
+            }
+        }
+    }
+
+    val fetchExternalPlaylistLink: (ExternalPlaylistLink, String?) -> Unit = { link, overrideName ->
+        if (!isFetchingExternalPlaylist) {
+            isFetchingExternalPlaylist = true
+            Toast.makeText(context, "Loading ${link.platform.name.lowercase().replaceFirstChar { it.uppercase() }} playlist...", Toast.LENGTH_SHORT).show()
+            scope.launch(Dispatchers.IO) {
+                val res = sourceExtractor.extractExternalPlaylist(link)
+                withContext(Dispatchers.Main) {
+                    isFetchingExternalPlaylist = false
+                    res.onSuccess { shared ->
+                        openSharedPlaylistPreview(shared, overrideName)
+                    }.onFailure { err ->
+                        Toast.makeText(context, err.message ?: "Could not load playlist", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    val csvFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    var displayName = "Imported Playlist"
+                    try {
+                        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0) displayName = c.getString(idx) ?: displayName
+                            }
+                        }
+                    } catch (_: Exception) {}
+                    val parsed = text?.let { ExternalPlaylistParser.parseCsvPlaylist(it, displayName) }
+                    withContext(Dispatchers.Main) {
+                        if (parsed != null) {
+                            openSharedPlaylistPreview(parsed, null)
+                        } else {
+                            Toast.makeText(context, "Could not parse tracks from CSV file", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "CSV import failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
     var pendingConsentTracks by remember { mutableStateOf<List<Track>?>(null) }
 
     val tracksListState = rememberLazyListState()
@@ -473,19 +548,16 @@ fun LibraryScreen(
                     searchQuery = ""
                     libraryRepository.savedSearchQuery = ""
                     keyboardController?.hide()
-                    scope.launch(Dispatchers.IO) {
-                        val currentTracks = libraryRepository.loadCachedIndex().ifEmpty { tracks }
-                        val plan = PlaylistShareCodec.buildImportPlan(
-                            shared = decodedPlaylist,
-                            libraryTracks = currentTracks,
-                            readPurl = { libraryRepository.readOpusPurl(it) }
-                        )
-                        val suggestedName = libraryRepository.generateUniquePlaylistName(decodedPlaylist.name, playlists)
-                        withContext(Dispatchers.Main) {
-                            pendingImportName = suggestedName
-                            pendingImportPlan = plan
-                        }
-                    }
+                    openSharedPlaylistPreview(decodedPlaylist, null)
+                    return@OutlinedTextField
+                }
+
+                val externalPlaylist = ExternalPlaylistParser.detectPlaylistUrl(newQuery)
+                if (externalPlaylist != null) {
+                    searchQuery = ""
+                    libraryRepository.savedSearchQuery = ""
+                    keyboardController?.hide()
+                    fetchExternalPlaylistLink(externalPlaylist, null)
                     return@OutlinedTextField
                 }
 
@@ -2182,28 +2254,19 @@ fun LibraryScreen(
                                 ?.coerceToText(context)
                                 ?.toString()
                             val decoded = PlaylistShareCodec.decode(clipText)
-                            if (decoded == null) {
-                                clipboardError = "No valid Quasar playlist code found in clipboard"
-                            } else {
-                                val typedName = playlistName.trim().removeSuffix(".m3u").trim()
-                                showCreatePlaylistDialog = false
-                                scope.launch(Dispatchers.IO) {
-                                    val currentTracks = libraryRepository.loadCachedIndex().ifEmpty { tracks }
-                                    val plan = PlaylistShareCodec.buildImportPlan(
-                                        shared = decoded,
-                                        libraryTracks = currentTracks,
-                                        readPurl = { libraryRepository.readOpusPurl(it) }
-                                    )
-                                    val preferredBase = typedName.ifEmpty { decoded.name }
-                                    val suggestedName = if (typedName.isNotEmpty()) {
-                                        typedName
-                                    } else {
-                                        libraryRepository.generateUniquePlaylistName(preferredBase, playlists)
-                                    }
-                                    withContext(Dispatchers.Main) {
-                                        pendingImportName = suggestedName
-                                        pendingImportPlan = plan
-                                    }
+                            val extLink = if (decoded == null) ExternalPlaylistParser.detectPlaylistUrl(clipText) else null
+                            val typedName = playlistName.trim().removeSuffix(".m3u").trim()
+                            when {
+                                decoded != null -> {
+                                    showCreatePlaylistDialog = false
+                                    openSharedPlaylistPreview(decoded, typedName.ifEmpty { null })
+                                }
+                                extLink != null -> {
+                                    showCreatePlaylistDialog = false
+                                    fetchExternalPlaylistLink(extLink, typedName.ifEmpty { null })
+                                }
+                                else -> {
+                                    clipboardError = "No valid Quasar code or YouTube/SoundCloud/Spotify playlist link in clipboard"
                                 }
                             }
                         },
@@ -2212,6 +2275,18 @@ fun LibraryScreen(
                         Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Import from Clipboard")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            showCreatePlaylistDialog = false
+                            csvFileLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "application/vnd.ms-excel", "*/*"))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Import from CSV")
                     }
 
                     clipboardError?.let { err ->

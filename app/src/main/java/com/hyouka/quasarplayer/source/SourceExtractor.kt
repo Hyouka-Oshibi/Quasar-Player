@@ -541,4 +541,91 @@ class SourceExtractor(private val context: Context) {
             null
         }
     }
+
+    suspend fun resolveSearchQuery(
+        title: String,
+        artist: String?,
+        durationSec: Long = 0L
+    ): SearchResult? = withContext(Dispatchers.IO) {
+        val query = com.hyouka.quasarplayer.data.ExternalPlaylistParser.buildSearchQueryString(title, artist)
+        val candidates = search(query, SourceType.YOUTUBE)
+        com.hyouka.quasarplayer.data.ExternalPlaylistParser.pickBestYouTubeMatch(
+            candidates = candidates,
+            title = title,
+            artist = artist,
+            durationSec = durationSec
+        )
+    }
+
+    suspend fun extractExternalPlaylist(
+        link: com.hyouka.quasarplayer.data.ExternalPlaylistLink
+    ): Result<com.hyouka.quasarplayer.data.SharedPlaylist> = withContext(Dispatchers.IO) {
+        if (link.platform == com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SPOTIFY) {
+            val type = link.spotifyType ?: "playlist"
+            val id = link.spotifyId ?: return@withContext Result.failure(IllegalArgumentException("Invalid Spotify link"))
+            return@withContext com.hyouka.quasarplayer.data.ExternalPlaylistParser.fetchSpotifyEmbedPlaylist(type, id)
+        }
+
+        try {
+            val request = YoutubeDLRequest(link.url).apply {
+                addOption("--flat-playlist")
+                addOption("--skip-download")
+                addOption("--no-warnings")
+                addOption("-J")
+            }
+            val response = YoutubeDL.getInstance().execute(request)
+            val jsonText = response.out.trim()
+            if (jsonText.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Empty response from yt-dlp"))
+            }
+            val map = moshi.adapter(Map::class.java).fromJson(jsonText) as? Map<*, *>
+                ?: return@withContext Result.failure(IllegalStateException("Invalid playlist JSON"))
+
+            val name = map["title"]?.toString()?.trim()?.takeIf { it.isNotBlank() }
+                ?: if (link.platform == com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SOUNDCLOUD) "SoundCloud Playlist" else "YouTube Playlist"
+            val author = (map["uploader"] ?: map["channel"])?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            val entries = (map["entries"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()
+
+            val items = mutableListOf<com.hyouka.quasarplayer.data.SharedTrackItem>()
+            var totalDurationSec = 0L
+
+            for (entry in entries) {
+                val id = entry["id"]?.toString()?.trim().orEmpty()
+                val webpage = (entry["webpage_url"] ?: entry["url"])?.toString()?.trim().orEmpty()
+                val dur = (entry["duration"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                totalDurationSec += dur
+
+                if (link.platform == com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.YOUTUBE) {
+                    val ytId = id.takeIf { it.length == 11 && !it.contains('/') }
+                        ?: com.hyouka.quasarplayer.data.PlaylistShareCodec.extractYouTubeIdFromUrl(webpage)
+                    if (!ytId.isNullOrBlank()) {
+                        items.add(com.hyouka.quasarplayer.data.SharedTrackItem.YouTube(ytId))
+                    }
+                } else {
+                    val numericScId = id.substringBefore('.').takeIf { it.all(Char::isDigit) && it.length in 5..12 }
+                    if (numericScId != null) {
+                        items.add(com.hyouka.quasarplayer.data.SharedTrackItem.SoundCloudId(numericScId))
+                    } else if (webpage.startsWith("http://") || webpage.startsWith("https://")) {
+                        items.add(com.hyouka.quasarplayer.data.SharedTrackItem.DirectUrl(webpage))
+                    }
+                }
+            }
+
+            if (items.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("Playlist is empty or private"))
+            }
+
+            Result.success(
+                com.hyouka.quasarplayer.data.SharedPlaylist(
+                    name = name,
+                    items = items,
+                    author = author,
+                    note = null,
+                    totalDurationSec = totalDurationSec.takeIf { it > 0L }
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 }

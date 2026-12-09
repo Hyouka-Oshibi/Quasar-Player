@@ -78,7 +78,9 @@ fun DesktopSearchPane(
         }
 
         // Check if user pasted a Quasar share code
-        if (PlaylistShareCodec.decode(trimmed) != null) {
+        if (PlaylistShareCodec.decode(trimmed) != null ||
+            com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl(trimmed) != null
+        ) {
             onOpenImportPlaylist(trimmed)
             return
         }
@@ -243,9 +245,12 @@ fun DesktopSearchPane(
             }
         }
 
-        // Instant share-code detection card
+        // Instant share-code & external playlist URL detection card
         val detectedPlaylist = remember(query) { PlaylistShareCodec.decode(query) }
         val detectedTrack = remember(query) { PlaylistShareCodec.decodeTrack(query) }
+        val detectedExternalPlaylist = remember(query, detectedPlaylist) {
+            if (detectedPlaylist == null) com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl(query) else null
+        }
         if (detectedPlaylist != null) {
             Spacer(Modifier.height(8.dp))
             Card(shape = QuasarShapes.Control, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
@@ -260,6 +265,27 @@ fun DesktopSearchPane(
                         Text("${detectedPlaylist.items.size} tracks", style = MaterialTheme.typography.bodySmall)
                     }
                     Button(shape = QuasarShapes.Control, onClick = { onOpenImportPlaylist(query) }) { Text("Import") }
+                }
+            }
+        } else if (detectedExternalPlaylist != null) {
+            Spacer(Modifier.height(8.dp))
+            Card(shape = QuasarShapes.Control, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null)
+                    Column(modifier = Modifier.weight(1f)) {
+                        val label = when (detectedExternalPlaylist.platform) {
+                            com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.YOUTUBE -> "YouTube Playlist"
+                            com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SOUNDCLOUD -> "SoundCloud Playlist"
+                            com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SPOTIFY -> "Spotify Playlist"
+                        }
+                        Text("$label Detected", fontWeight = FontWeight.SemiBold)
+                        Text("Import & download missing tracks", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Button(shape = QuasarShapes.Control, onClick = { onOpenImportPlaylist(detectedExternalPlaylist.url) }) { Text("Import") }
                 }
             }
         } else if (detectedTrack != null) {

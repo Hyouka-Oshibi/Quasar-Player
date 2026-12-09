@@ -112,6 +112,8 @@ interface IosPlatformActions {
     fun cancelDownload(taskId: String)
     fun importSharedPlaylist(shared: SharedPlaylist)
     fun importSingleSharedTrack(shared: SharedTrack)
+    fun importExternalPlaylistUrl(url: String, onDone: (SharedPlaylist?, String?) -> Unit)
+    fun pickCsvPlaylist(onDone: (SharedPlaylist?, String?) -> Unit)
     fun dismissImportSummary()
 
     fun setTheme(theme: AppTheme)

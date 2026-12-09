@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.hyouka.quasarplayer.data.ExternalPlaylistParser
 import com.hyouka.quasarplayer.data.PlaylistShareCodec
 import com.hyouka.quasarplayer.data.SharedPlaylist
 import com.hyouka.quasarplayer.data.SharedTrack
@@ -76,6 +77,18 @@ fun IosSearchScreen(
                     onSearchQueryChange("")
                     keyboardController?.hide()
                     detectedSharedPlaylist = decodedPlaylist
+                    return@OutlinedTextField
+                }
+
+                val extLink = ExternalPlaylistParser.detectPlaylistUrl(newQuery)
+                if (extLink != null) {
+                    onSearchQueryChange("")
+                    keyboardController?.hide()
+                    errorMsg = null
+                    actions.importExternalPlaylistUrl(extLink.url) { shared, err ->
+                        if (shared != null) detectedSharedPlaylist = shared
+                        else if (!err.isNullOrBlank()) errorMsg = err
+                    }
                     return@OutlinedTextField
                 }
 
@@ -300,7 +313,16 @@ fun IosSearchScreen(
             onDismissRequest = { detectedSharedPlaylist = null },
             title = { Text("Import Playlist") },
             text = {
-                Text("Import '${pendingPl.name}' (${pendingPl.items.size} tracks)?")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Import '${pendingPl.name}' (${pendingPl.items.size} tracks)?")
+                    if (!pendingPl.note.isNullOrBlank()) {
+                        Text(
+                            pendingPl.note!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(onClick = {

@@ -305,7 +305,7 @@ fun IosSettingsScreen(
                     Text(text = "Quasar Player", style = MaterialTheme.typography.titleMedium)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Current version: v0.10.2",
+                        text = "Current version: v0.10.3",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

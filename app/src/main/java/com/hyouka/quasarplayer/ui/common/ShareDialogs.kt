@@ -209,6 +209,7 @@ fun SharedSongDetectedDialog(
                         is SharedTrackItem.YouTube -> sourceExtractor.resolveYouTubeTrackById(item.videoId)
                         is SharedTrackItem.SoundCloudId -> sourceExtractor.resolveSoundCloudTrackById(item.trackId)
                         is SharedTrackItem.DirectUrl -> sourceExtractor.parseDirectUrl(item.url)
+                        is SharedTrackItem.SearchQuery -> sourceExtractor.resolveSearchQuery(item.title, item.artist, item.durationSec)
                         is SharedTrackItem.LocalFallback -> null
                     }
                 } catch (_: Exception) {

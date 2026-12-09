@@ -228,6 +228,7 @@ class PlaylistImporter(
                         is SharedTrackItem.YouTube -> sourceExtractor.resolveYouTubeTrackById(item.videoId)
                         is SharedTrackItem.SoundCloudId -> sourceExtractor.resolveSoundCloudTrackById(item.trackId)
                         is SharedTrackItem.DirectUrl -> sourceExtractor.parseDirectUrl(item.url)
+                        is SharedTrackItem.SearchQuery -> sourceExtractor.resolveSearchQuery(item.title, item.artist, item.durationSec)
                         is SharedTrackItem.LocalFallback -> null
                     }
                 } catch (_: Exception) {
@@ -336,6 +337,7 @@ class PlaylistImporter(
         is SharedTrackItem.YouTube -> "YouTube (${item.videoId})"
         is SharedTrackItem.SoundCloudId -> "SoundCloud (#${item.trackId})"
         is SharedTrackItem.DirectUrl -> item.url.substringAfter("://").take(38)
+        is SharedTrackItem.SearchQuery -> if (!item.artist.isNullOrBlank()) "${item.title} — ${item.artist}" else item.title
         is SharedTrackItem.LocalFallback -> item.title
     }
 }
