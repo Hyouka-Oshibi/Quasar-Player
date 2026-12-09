@@ -3,6 +3,8 @@ package com.hyouka.quasarplayer.sync
 import com.hyouka.quasarplayer.data.PlaylistShareCodec
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.darwin.Darwin
+import kotlinx.cinterop.ByteVar
+import kotlinx.cinterop.CPointerVar
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.IntVar
 import kotlinx.cinterop.addressOf
@@ -35,7 +37,6 @@ import platform.darwin.inet_ntop
 import platform.posix.AF_INET
 import platform.posix.IFF_LOOPBACK
 import platform.posix.IFF_UP
-import platform.posix.INADDR_ANY
 import platform.posix.INET_ADDRSTRLEN
 import platform.posix.SOCK_DGRAM
 import platform.posix.SOCK_STREAM
@@ -47,10 +48,8 @@ import platform.posix.accept
 import platform.posix.bind
 import platform.posix.close
 import platform.posix.getsockname
-import platform.posix.htons
 import platform.posix.inet_addr
 import platform.posix.listen
-import platform.posix.ntohs
 import platform.posix.recv
 import platform.posix.recvfrom
 import platform.posix.send
@@ -61,6 +60,9 @@ import platform.posix.sockaddr_in
 import platform.posix.socket
 import platform.posix.socklen_tVar
 import kotlin.concurrent.Volatile
+
+private fun swapPort16(port: Int): UShort =
+    (((port and 0xFF) shl 8) or ((port ushr 8) and 0xFF)).toUShort()
 
 internal actual fun syncCurrentTimeMillis(): Long =
     (NSDate().timeIntervalSince1970 * 1000.0).toLong()
@@ -81,7 +83,7 @@ internal actual fun createSyncHttpClient(): HttpClient = HttpClient(Darwin) {
 @OptIn(ExperimentalForeignApi::class)
 internal actual fun detectPlatformLocalIpAddress(): String {
     memScoped {
-        val ifap = alloc<kotlinx.cinterop.CPointerVar<ifaddrs>>()
+        val ifap = alloc<CPointerVar<ifaddrs>>()
         if (getifaddrs(ifap.ptr) != 0) return "127.0.0.1"
         try {
             var fallback: String? = null
@@ -94,7 +96,7 @@ internal actual fun detectPlatformLocalIpAddress(): String {
                 val addr = ifa.ifa_addr
                 if (isUp && !isLoopback && addr != null && addr.pointed.sa_family.toInt() == AF_INET) {
                     val sin = addr.reinterpret<sockaddr_in>()
-                    val buf = allocArray<kotlinx.cinterop.ByteVar>(INET_ADDRSTRLEN)
+                    val buf = allocArray<ByteVar>(INET_ADDRSTRLEN)
                     val ip = inet_ntop(AF_INET, sin.pointed.sin_addr.ptr, buf, INET_ADDRSTRLEN.convert())?.toKString()
                     val ifName = ifa.ifa_name?.toKString().orEmpty()
                     if (!ip.isNullOrBlank() && !ip.startsWith("169.254.") && ip != "127.0.0.1") {
@@ -175,8 +177,9 @@ private class IosSyncPlatformServer : SyncPlatformServer {
                 val yes = alloc<IntVar>().apply { value = 1 }
                 setsockopt(fd, SOL_SOCKET, SO_BROADCAST, yes.ptr, sizeOf<IntVar>().convert())
                 val addr = alloc<sockaddr_in>().apply {
+                    sin_len = sizeOf<sockaddr_in>().convert()
                     sin_family = AF_INET.convert()
-                    sin_port = htons(udpPort.toUShort())
+                    sin_port = swapPort16(udpPort)
                     sin_addr.s_addr = inet_addr("255.255.255.255")
                 }
                 bytes.usePinned { pinned ->
@@ -215,9 +218,10 @@ private class IosSyncPlatformServer : SyncPlatformServer {
 
             fun tryBind(port: Int): Boolean {
                 val addr = alloc<sockaddr_in>().apply {
+                    sin_len = sizeOf<sockaddr_in>().convert()
                     sin_family = AF_INET.convert()
-                    sin_port = htons(port.toUShort())
-                    sin_addr.s_addr = INADDR_ANY
+                    sin_port = swapPort16(port)
+                    sin_addr.s_addr = 0u
                 }
                 return bind(fd, addr.ptr.reinterpret<sockaddr>(), sizeOf<sockaddr_in>().convert()) == 0
             }
@@ -233,7 +237,7 @@ private class IosSyncPlatformServer : SyncPlatformServer {
             val boundAddr = alloc<sockaddr_in>()
             val len = alloc<socklen_tVar>().apply { value = sizeOf<sockaddr_in>().convert() }
             if (getsockname(fd, boundAddr.ptr.reinterpret<sockaddr>(), len.ptr) == 0) {
-                _boundHttpPort = ntohs(boundAddr.sin_port).toInt()
+                _boundHttpPort = swapPort16(boundAddr.sin_port.toInt()).toInt()
             } else {
                 _boundHttpPort = preferredPort
             }
@@ -250,9 +254,10 @@ private class IosSyncPlatformServer : SyncPlatformServer {
             setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, yes.ptr, sizeOf<IntVar>().convert())
             setsockopt(fd, SOL_SOCKET, SO_BROADCAST, yes.ptr, sizeOf<IntVar>().convert())
             val addr = alloc<sockaddr_in>().apply {
+                sin_len = sizeOf<sockaddr_in>().convert()
                 sin_family = AF_INET.convert()
-                sin_port = htons(udpPort.toUShort())
-                sin_addr.s_addr = INADDR_ANY
+                sin_port = swapPort16(udpPort)
+                sin_addr.s_addr = 0u
             }
             if (bind(fd, addr.ptr.reinterpret<sockaddr>(), sizeOf<sockaddr_in>().convert()) != 0) {
                 close(fd)
@@ -273,7 +278,7 @@ private class IosSyncPlatformServer : SyncPlatformServer {
                 val len = alloc<socklen_tVar>().apply { value = sizeOf<sockaddr_in>().convert() }
                 val cfd = accept(serverFd, clientAddr.ptr.reinterpret<sockaddr>(), len.ptr)
                 if (cfd < 0) return@memScoped -1 to "127.0.0.1"
-                val buf = allocArray<kotlinx.cinterop.ByteVar>(INET_ADDRSTRLEN)
+                val buf = allocArray<ByteVar>(INET_ADDRSTRLEN)
                 val ip = inet_ntop(AF_INET, clientAddr.sin_addr.ptr, buf, INET_ADDRSTRLEN.convert())?.toKString()
                     ?: "127.0.0.1"
                 cfd to ip
@@ -394,7 +399,7 @@ private class IosSyncPlatformServer : SyncPlatformServer {
                         if (!running) return
                         return@memScoped
                     }
-                    val ipBuf = allocArray<kotlinx.cinterop.ByteVar>(INET_ADDRSTRLEN)
+                    val ipBuf = allocArray<ByteVar>(INET_ADDRSTRLEN)
                     val host = inet_ntop(AF_INET, senderAddr.sin_addr.ptr, ipBuf, INET_ADDRSTRLEN.convert())?.toKString()
                         ?: return@memScoped
                     val text = buf.decodeToString(0, n)
