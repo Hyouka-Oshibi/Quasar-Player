@@ -1,4 +1,4 @@
-name: Build Quasar Player iOS (Unsigned IPA)
+name: Build Quasar Player iOS (IPA)
 
 on:
   push:
@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: "Version label (e.g. 0.10.1)"
+        description: "Version label (e.g. 0.10.2)"
         required: false
-        default: "0.10.1"
+        default: "0.10.2"
 
 jobs:
   build-ios-ipa:
@@ -22,6 +22,25 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+
+      - name: Cache Gradle & Kotlin/Native
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.konan
+          key: ios-gradle-konan-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties', 'gradle.properties') }}
+          restore-keys: |
+            ios-gradle-konan-${{ runner.os }}-
+
+      - name: Cache SwiftPM packages (ytdlp-apple)
+        uses: actions/cache@v4
+        with:
+          path: iosApp/build/DerivedData/SourcePackages
+          key: ios-spm-${{ hashFiles('iosApp/project.yml') }}
+          restore-keys: |
+            ios-spm-
 
       - name: Run KMP iOS Simulator tests & build QuasarIosUI.framework (Compose M3 arm64)
         run: |
@@ -40,7 +59,7 @@ jobs:
           cd iosApp
           xcodegen generate
 
-      - name: Build Unsigned iOS App (iphoneos arm64)
+      - name: Build iOS App (iphoneos arm64)
         run: |
           cd iosApp
           xcodebuild \
@@ -55,7 +74,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build
 
-      - name: Package Unsigned IPA for AltStore / SideStore / Sideloadly
+      - name: Ad-hoc Sign & Package IPA (AltStore / SideStore / Sideloadly / TrollStore)
         run: |
           APP_PATH=$(find iosApp/build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
           if [ -z "$APP_PATH" ]; then echo "Built .app not found!"; exit 1; fi
@@ -64,13 +83,16 @@ jobs:
           plutil -p "$APP_PATH/Info.plist" | grep -q "UILaunchStoryboardName"
           plutil -p "$APP_PATH/Info.plist" | grep -q "CADisableMinimumFrameDurationOnPhone"
           plutil -p "$APP_PATH/Info.plist" | grep -q "UIBackgroundModes"
+          echo "=== Ad-hoc signing QuasarPlayer.app ==="
+          codesign --force --sign - --timestamp=none "$APP_PATH"
+          codesign --verify --verbose=2 "$APP_PATH"
           mkdir -p dist/Payload
           cp -R "$APP_PATH" dist/Payload/
           cd dist
-          VER="${{ inputs.version_tag || '0.10.1' }}"
-          zip -qry "QuasarPlayer-${VER}-ios-unsigned.ipa" Payload
+          VER="${{ inputs.version_tag || '0.10.2' }}"
+          zip -qry "QuasarPlayer-${VER}-ios.ipa" Payload
           rm -rf Payload
-          ls -lh "QuasarPlayer-${VER}-ios-unsigned.ipa"
+          ls -lh "QuasarPlayer-${VER}-ios.ipa"
 
       - uses: actions/upload-artifact@v4
         with:
