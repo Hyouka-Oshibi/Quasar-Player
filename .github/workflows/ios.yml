@@ -26,7 +26,11 @@ jobs:
       - name: Run KMP iOS Simulator tests & build QuasarIosUI.framework (Compose M3 arm64)
         run: |
           chmod +x gradlew
-          ./gradlew :shared:iosSimulatorArm64Test :iosAppShared:linkReleaseFrameworkIosArm64 -PdesktopOnly=true -PincludeIos=true --no-daemon
+          ./gradlew :shared:iosSimulatorArm64Test :iosAppShared:linkReleaseFrameworkIosArm64 \
+            -PdesktopOnly=true -PincludeIos=true \
+            -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" \
+            -Pkotlin.native.jvmargs="-Xmx5g" \
+            --no-daemon
           mkdir -p iosApp/Frameworks
           cp -R iosAppShared/build/bin/iosArm64/releaseFramework/QuasarIosUI.framework iosApp/Frameworks/
 
