@@ -1,7 +1,16 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+val signingProperties = Properties().apply {
+    val propertiesFile = rootProject.file("signing.properties")
+    if (propertiesFile.isFile) {
+        propertiesFile.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -21,10 +30,16 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file("../release.keystore")
-            storePassword = "quasarplayer"
-            keyAlias = "key0"
-            keyPassword = "quasarplayer"
+            val keystorePath = signingProperties.getProperty("storeFile")
+                ?: System.getenv("ANDROID_RELEASE_KEYSTORE_PATH")
+                ?: "release.keystore"
+            val keystorePassword = signingProperties.getProperty("storePassword")
+                ?: System.getenv("ANDROID_RELEASE_KEYSTORE_PASSWORD").orEmpty()
+            storeFile = rootProject.file(keystorePath)
+            storePassword = keystorePassword
+            keyAlias = signingProperties.getProperty("keyAlias", "key0")
+            keyPassword = signingProperties.getProperty("keyPassword")
+                ?: System.getenv("ANDROID_RELEASE_KEYSTORE_PASSWORD").orEmpty()
         }
     }
 

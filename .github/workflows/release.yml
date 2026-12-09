@@ -58,12 +58,30 @@ jobs:
         with:
           packages: platform-tools
 
-      - name: Build Android APK
+      - name: Restore Android signing keystore
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
         run: |
+          test -n "$ANDROID_RELEASE_KEYSTORE_BASE64" || { echo "Missing ANDROID_RELEASE_KEYSTORE_BASE64 secret"; exit 1; }
+          umask 077
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_RELEASE_KEYSTORE_PATH"
+          test -s "$ANDROID_RELEASE_KEYSTORE_PATH"
+
+      - name: Build Android APK
+        env:
+          ANDROID_RELEASE_KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
+          ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          test -n "$ANDROID_RELEASE_KEYSTORE_PASSWORD" || { echo "Missing ANDROID_RELEASE_KEYSTORE_PASSWORD secret"; exit 1; }
           chmod +x gradlew
           ./gradlew :app:assembleRelease --no-daemon
           mkdir -p dist
           cp app/build/outputs/apk/release/QuasarPlayer.0.10.4.apk dist/QuasarPlayer.0.10.4.apk
+
+      - name: Remove Android signing keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
 
       - uses: actions/upload-artifact@v4
         with:

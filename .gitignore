@@ -17,6 +17,7 @@
 .kotlin
 
 # APKs, Desktop Installers and Keystores
+/signing.properties
 *.apk
 *.msi
 *.dmg
