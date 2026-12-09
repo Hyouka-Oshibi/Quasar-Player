@@ -1,39 +1,57 @@
 package com.hyouka.quasarplayer.iosui
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hyouka.quasarplayer.data.Playlist
 import com.hyouka.quasarplayer.data.PlaylistShareCodec
+import com.hyouka.quasarplayer.data.SharedPlaylist
+import com.hyouka.quasarplayer.data.SharedTrack
 import com.hyouka.quasarplayer.data.Track
 
+private enum class IosSortMode {
+    DATE_ADDED, NAME
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun IosLibraryScreen(
     state: IosUiSnapshot,
     actions: IosPlatformActions,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
     initialPlaylistName: String? = null,
     onClearInitialPlaylist: () -> Unit = {},
     onJumpToPlaying: () -> Unit
 ) {
+    val keyboardController = LocalSoftwareKeyboardController.current
     var selectedSubTab by remember { mutableIntStateOf(0) } // 0 = Tracks, 1 = Playlists
-    var query by remember { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf(IosSortMode.DATE_ADDED) }
+    var sortAscending by remember { mutableStateOf(false) }
     var openPlaylistName by remember { mutableStateOf<String?>(null) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
-    var showImportDialog by remember { mutableStateOf(false) }
+    var detectedSharedPlaylist by remember { mutableStateOf<SharedPlaylist?>(null) }
+    var detectedSharedTrack by remember { mutableStateOf<SharedTrack?>(null) }
     var sheetTrack by remember { mutableStateOf<Track?>(null) }
     var playlistDialogTrack by remember { mutableStateOf<Track?>(null) }
 
@@ -60,26 +78,81 @@ fun IosLibraryScreen(
         return
     }
 
-    val filteredTracks = remember(state.tracks, query) {
-        val q = query.trim()
-        if (q.isEmpty()) state.tracks
-        else state.tracks.filter {
-            it.title.contains(q, ignoreCase = true) ||
-                (it.artist?.contains(q, ignoreCase = true) == true)
+    val filteredAndSortedTracks = remember(state.tracks, searchQuery, sortMode, sortAscending) {
+        val q = searchQuery.trim()
+        val filtered = if (q.isEmpty()) {
+            state.tracks
+        } else {
+            state.tracks.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    (it.artist?.contains(q, ignoreCase = true) == true)
+            }
+        }
+        when (sortMode) {
+            IosSortMode.DATE_ADDED -> {
+                if (sortAscending) filtered.sortedBy { it.lastModified }
+                else filtered.sortedByDescending { it.lastModified }
+            }
+            IosSortMode.NAME -> {
+                if (sortAscending) filtered.sortedBy { it.title.lowercase() }
+                else filtered.sortedByDescending { it.title.lowercase() }
+            }
         }
     }
 
-    val detectedPlaylist = remember(query) { PlaylistShareCodec.decode(query) }
-    val detectedTrack = remember(query) { PlaylistShareCodec.decodeTrack(query) }
-
     Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Exact Android Material 3 TabRow (Tracks | Playlists)
-            TabRow(selectedTabIndex = selectedSubTab) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp)
+        ) {
+            // Search Bar — 1:1 Android LibraryScreen.kt (no extra buttons beside it)
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { newQuery ->
+                    val decodedSong = PlaylistShareCodec.decodeTrack(newQuery)
+                    if (decodedSong != null) {
+                        onSearchQueryChange("")
+                        keyboardController?.hide()
+                        detectedSharedTrack = decodedSong
+                        return@OutlinedTextField
+                    }
+
+                    val decodedPlaylist = PlaylistShareCodec.decode(newQuery)
+                    if (decodedPlaylist != null) {
+                        onSearchQueryChange("")
+                        keyboardController?.hide()
+                        detectedSharedPlaylist = decodedPlaylist
+                        return@OutlinedTextField
+                    }
+
+                    onSearchQueryChange(newQuery)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Search or code") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchQueryChange("") }) {
+                            Icon(Icons.Default.Clear, contentDescription = "Clear")
+                        }
+                    }
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = { keyboardController?.hide() }
+                )
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // PrimaryTabRow — 1:1 Android LibraryScreen.kt (below search bar)
+            PrimaryTabRow(selectedTabIndex = selectedSubTab) {
                 Tab(
                     selected = selectedSubTab == 0,
                     onClick = { selectedSubTab = 0 },
-                    text = { Text("Tracks (${state.tracks.size})") }
+                    text = { Text("Tracks (${filteredAndSortedTracks.size})") }
                 )
                 Tab(
                     selected = selectedSubTab == 1,
@@ -88,50 +161,13 @@ fun IosLibraryScreen(
                 )
             }
 
-            // Search + Import + Rescan bar (matches Android LibraryScreen)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = {
-                        Text(
-                            if (selectedSubTab == 0) "Search tracks or paste code..." else "Search playlists...",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear")
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = { showImportDialog = true }) {
-                    Icon(Icons.Default.Download, contentDescription = "Import Code", tint = MaterialTheme.colorScheme.primary)
-                }
-                IconButton(onClick = { actions.rescanLibrary() }) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Rescan")
-                }
-            }
-
-            // Import banner
+            // Import banner (if active)
             val imp = state.importBanner
             if (imp.isImporting) {
+                Spacer(modifier = Modifier.height(8.dp))
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier.padding(12.dp),
@@ -151,7 +187,8 @@ fun IosLibraryScreen(
                     }
                 }
             } else if (!imp.summaryMessage.isNullOrBlank()) {
-                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Card(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -162,145 +199,123 @@ fun IosLibraryScreen(
                 }
             }
 
-            // Smart QPL / QTR code detection card
-            if (detectedPlaylist != null) {
-                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Shared Playlist: ${detectedPlaylist.name}", style = MaterialTheme.typography.titleSmall)
-                            Text("${detectedPlaylist.items.size} tracks", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Button(onClick = {
-                            query = ""
-                            actions.importSharedPlaylist(detectedPlaylist)
-                        }) { Text("Import") }
-                    }
-                }
-            } else if (detectedTrack != null) {
-                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Shared Song: ${detectedTrack.title}", style = MaterialTheme.typography.titleSmall)
-                            Text("Tap to download or play", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Button(onClick = {
-                            query = ""
-                            actions.importSingleSharedTrack(detectedTrack)
-                        }) { Text("Get") }
-                    }
-                }
-            }
-
             if (selectedSubTab == 0) {
-                if (filteredTracks.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
-                            Icon(Icons.Default.LibraryMusic, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                if (state.tracks.isEmpty()) "No tracks yet" else "No matching tracks",
-                                style = MaterialTheme.typography.titleMedium
+                Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    // Sort buttons row — 1:1 Android LibraryScreen.kt
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                sortMode = if (sortMode == IosSortMode.DATE_ADDED) IosSortMode.NAME else IosSortMode.DATE_ADDED
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Sort,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
                             )
-                            if (state.tracks.isEmpty()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    "Search & download songs or add audio files in Files -> On My iPhone -> Quasar Player.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (sortMode == IosSortMode.DATE_ADDED) "Date Added" else "Name", maxLines = 1)
+                        }
+
+                        OutlinedButton(
+                            onClick = { sortAscending = !sortAscending },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                if (sortAscending) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (sortAscending) "Ascending" else "Descending", maxLines = 1)
                         }
                     }
-                } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        itemsIndexed(filteredTracks, key = { _, t -> t.id }) { idx, track ->
-                            val isCurrent = state.currentTrack?.id == track.id
-                            IosTrackRow(
-                                track = track,
-                                isCurrent = isCurrent,
-                                isForeground = state.isForeground,
-                                onClick = {
-                                    if (isCurrent) onJumpToPlaying()
-                                    else actions.playTracks(filteredTracks, idx, null)
-                                },
-                                onMoreClick = { sheetTrack = track }
+
+                    if (filteredAndSortedTracks.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                if (searchQuery.isBlank()) "No tracks found in Quasar Player"
+                                else "No matching tracks"
                             )
+                        }
+                    } else {
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            itemsIndexed(filteredAndSortedTracks, key = { _, t -> t.id }) { idx, track ->
+                                val isCurrent = state.currentTrack?.id == track.id
+                                IosTrackListItem(
+                                    track = track,
+                                    isCurrent = isCurrent,
+                                    isPlaying = state.isPlaying,
+                                    isForeground = state.isForeground,
+                                    onClick = {
+                                        if (isCurrent) onJumpToPlaying()
+                                        else actions.playTracks(filteredAndSortedTracks, idx, null)
+                                    },
+                                    onLongClick = { sheetTrack = track }
+                                )
+                                HorizontalDivider()
+                            }
                         }
                     }
                 }
             } else {
                 val tracksById = remember(state.tracks) { state.tracks.associateBy { it.id } }
-                val filteredPlaylists = remember(state.playlists, query) {
-                    val q = query.trim()
+                val filteredPlaylists = remember(state.playlists, searchQuery) {
+                    val q = searchQuery.trim()
                     if (q.isEmpty()) state.playlists
                     else state.playlists.filter { it.name.contains(q, ignoreCase = true) }
                 }
-                if (filteredPlaylists.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.QueueMusic, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(Modifier.height(8.dp))
-                            Text("No playlists yet", style = MaterialTheme.typography.titleMedium)
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    if (filteredPlaylists.isEmpty()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                if (searchQuery.isBlank()) "No playlists yet" else "No matching playlists"
+                            )
                         }
-                    }
-                } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 84.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        itemsIndexed(filteredPlaylists, key = { _, p -> p.name }) { _, playlist ->
-                            val plTracks = playlist.trackIds.mapNotNull { tracksById[it] }
-                            val totalMs = plTracks.sumOf { it.durationMs }
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { openPlaylistName = playlist.name }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    // First-song cover thumbnail on playlist icon (1:1 Android)
-                                    IosTrackArt(
-                                        pathOrUrl = plTracks.firstOrNull()?.artworkPath,
-                                        isForeground = state.isForeground,
-                                        size = 52.dp,
-                                        cornerRadius = 10.dp
-                                    )
-                                    Column(Modifier.weight(1f)) {
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(top = 8.dp, bottom = 84.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            itemsIndexed(filteredPlaylists, key = { _, p -> p.name }) { _, playlist ->
+                                val plTracks = playlist.trackIds.mapNotNull { tracksById[it] }
+                                val totalMs = plTracks.sumOf { it.durationMs }
+                                ListItem(
+                                    headlineContent = {
                                         Text(
                                             playlist.name,
-                                            style = MaterialTheme.typography.titleMedium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                    },
+                                    supportingContent = {
                                         Text(
-                                            "${plTracks.size} songs • ${formatTotalDuration(totalMs)}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            buildString {
+                                                append("${plTracks.size} songs • ${formatTotalDuration(totalMs)}")
+                                                if (!playlist.author.isNullOrBlank()) append(" • by ${playlist.author}")
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                        if (!playlist.author.isNullOrBlank()) {
-                                            Text(
-                                                "by ${playlist.author}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    }
-                                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                                    },
+                                    leadingContent = {
+                                        IosTrackArt(
+                                            pathOrUrl = plTracks.firstOrNull()?.artworkPath,
+                                            isForeground = state.isForeground,
+                                            size = 48.dp,
+                                            cornerRadius = 8.dp
+                                        )
+                                    },
+                                    modifier = Modifier.clickable { openPlaylistName = playlist.name }
+                                )
+                                HorizontalDivider()
                             }
                         }
                     }
@@ -311,8 +326,6 @@ fun IosLibraryScreen(
         if (selectedSubTab == 1) {
             FloatingActionButton(
                 onClick = { showCreatePlaylist = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(16.dp)
@@ -349,34 +362,39 @@ fun IosLibraryScreen(
         )
     }
 
-    if (showImportDialog) {
-        var raw by remember { mutableStateOf("") }
+    val pendingPl = detectedSharedPlaylist
+    if (pendingPl != null) {
         AlertDialog(
-            onDismissRequest = { showImportDialog = false },
-            title = { Text("Import Share Code") },
-            text = {
-                OutlinedTextField(
-                    value = raw,
-                    onValueChange = { raw = it },
-                    label = { Text("Paste QPL1 / QPL2 / QTR1 code") },
-                    minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
+            onDismissRequest = { detectedSharedPlaylist = null },
+            title = { Text("Import Playlist") },
+            text = { Text("Import '${pendingPl.name}' (${pendingPl.items.size} tracks)?") },
             confirmButton = {
-                Button(
-                    onClick = {
-                        val pl = PlaylistShareCodec.decode(raw)
-                        val tr = PlaylistShareCodec.decodeTrack(raw)
-                        if (pl != null) actions.importSharedPlaylist(pl)
-                        else if (tr != null) actions.importSingleSharedTrack(tr)
-                        showImportDialog = false
-                    },
-                    enabled = raw.isNotBlank()
-                ) { Text("Import") }
+                Button(onClick = {
+                    actions.importSharedPlaylist(pendingPl)
+                    detectedSharedPlaylist = null
+                }) { Text("Import") }
             },
-            dismissButton = { TextButton(onClick = { showImportDialog = false }) { Text("Cancel") } }
+            dismissButton = {
+                TextButton(onClick = { detectedSharedPlaylist = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    val pendingTr = detectedSharedTrack
+    if (pendingTr != null) {
+        AlertDialog(
+            onDismissRequest = { detectedSharedTrack = null },
+            title = { Text("Shared Song Detected") },
+            text = { Text("Download '${pendingTr.title}'?") },
+            confirmButton = {
+                Button(onClick = {
+                    actions.importSingleSharedTrack(pendingTr)
+                    detectedSharedTrack = null
+                }) { Text("Download") }
+            },
+            dismissButton = {
+                TextButton(onClick = { detectedSharedTrack = null }) { Text("Cancel") }
+            }
         )
     }
 
@@ -424,54 +442,59 @@ fun IosLibraryScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun IosTrackRow(
+private fun IosTrackListItem(
     track: Track,
     isCurrent: Boolean,
+    isPlaying: Boolean,
     isForeground: Boolean,
     onClick: () -> Unit,
-    onMoreClick: () -> Unit
+    onLongClick: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
-                else MaterialTheme.colorScheme.surfaceContainerLow
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        IosTrackArt(pathOrUrl = track.artworkPath, isForeground = isForeground, size = 48.dp, cornerRadius = 8.dp)
-        Column(Modifier.weight(1f)) {
+    ListItem(
+        headlineContent = {
             Text(
                 text = track.title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                color = if (isCurrent) MaterialTheme.colorScheme.primary else Color.Unspecified,
+                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                modifier = Modifier.basicMarquee()
             )
+        },
+        supportingContent = {
             Text(
-                text = track.artist ?: "Unknown Artist",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                "${track.artist ?: "Unknown Artist"} • ${formatMs(track.durationMs)}",
+                maxLines = 1
             )
-        }
-        Text(
-            text = formatMs(track.durationMs),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        leadingContent = {
+            IosTrackArt(
+                pathOrUrl = track.artworkPath,
+                isForeground = isForeground,
+                size = 48.dp,
+                cornerRadius = 8.dp
+            )
+        },
+        trailingContent = if (isCurrent) {
+            {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Default.GraphicEq else Icons.Default.Pause,
+                    contentDescription = if (isPlaying) "Playing" else "Paused",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        } else null,
+        colors = ListItemDefaults.colors(
+            containerColor = if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+            else Color.Transparent
+        ),
+        modifier = Modifier.combinedClickable(
+            onClick = onClick,
+            onLongClick = onLongClick
         )
-        IconButton(onClick = onMoreClick, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Default.MoreVert, contentDescription = "Options", modifier = Modifier.size(18.dp))
-        }
-    }
+    )
 }
 
 @Composable
@@ -508,7 +531,7 @@ private fun IosPlaylistDetailScreen(
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     IosTrackArt(
@@ -560,26 +583,24 @@ private fun IosPlaylistDetailScreen(
             }
         }
 
-        LazyColumn(
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
+        LazyColumn(modifier = Modifier.fillMaxSize()) {
             itemsIndexed(plTracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
                 val isCurrent = state.currentTrack?.id == track.id
-                IosTrackRow(
+                IosTrackListItem(
                     track = track,
                     isCurrent = isCurrent,
+                    isPlaying = state.isPlaying,
                     isForeground = state.isForeground,
                     onClick = {
                         if (isCurrent) onJumpToPlaying()
                         else actions.playTracks(plTracks, idx, playlist.name)
                     },
-                    onMoreClick = {
+                    onLongClick = {
                         val updated = plTracks.filterIndexed { i, _ -> i != idx }.map { it.id }
                         actions.updatePlaylistTrackOrder(playlist.name, updated)
                     }
                 )
+                HorizontalDivider()
             }
         }
     }

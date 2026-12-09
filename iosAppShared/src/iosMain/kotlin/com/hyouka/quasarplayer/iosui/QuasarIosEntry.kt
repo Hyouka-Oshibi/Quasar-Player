@@ -28,6 +28,7 @@ fun MainViewController(
     val state by stateHolder.state.collectAsState()
     var destination by remember { mutableStateOf(IosDestination.LIBRARY) }
     var pendingPlaylistJump by remember { mutableStateOf<String?>(null) }
+    var sharedSearchQuery by remember { mutableStateOf("") }
 
     QuasarIosTheme(appTheme = state.theme) {
         Scaffold(
@@ -93,13 +94,17 @@ fun MainViewController(
                     IosDestination.LIBRARY -> IosLibraryScreen(
                         state = state,
                         actions = actions,
+                        searchQuery = sharedSearchQuery,
+                        onSearchQueryChange = { sharedSearchQuery = it },
                         initialPlaylistName = pendingPlaylistJump,
                         onClearInitialPlaylist = { pendingPlaylistJump = null },
                         onJumpToPlaying = { destination = IosDestination.PLAYING }
                     )
                     IosDestination.SEARCH -> IosSearchScreen(
                         state = state,
-                        actions = actions
+                        actions = actions,
+                        searchQuery = sharedSearchQuery,
+                        onSearchQueryChange = { sharedSearchQuery = it }
                     )
                     IosDestination.PLAYING -> IosPlayingScreen(
                         state = state,
