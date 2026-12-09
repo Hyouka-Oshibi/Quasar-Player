@@ -1,4 +1,4 @@
-name: Build & Release Quasar Player Desktop
+name: Build & Release Quasar Player (Desktop + iOS)
 
 on:
   push:
@@ -44,7 +44,7 @@ jobs:
           path: dist/*.msi
 
   build-macos-arm64:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
@@ -122,9 +122,93 @@ jobs:
           name: linux-x64-deb
           path: dist/*.deb
 
+  build-ios-ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache Gradle & Kotlin/Native
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.konan
+          key: ios-gradle-konan-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties', 'gradle.properties') }}
+          restore-keys: |
+            ios-gradle-konan-${{ runner.os }}-
+
+      - name: Cache SwiftPM packages (ytdlp-apple)
+        uses: actions/cache@v4
+        with:
+          path: iosApp/build/DerivedData/SourcePackages
+          key: ios-spm-${{ hashFiles('iosApp/project.yml') }}
+          restore-keys: |
+            ios-spm-
+
+      - name: Run KMP iOS Simulator tests & build QuasarIosUI.framework (Compose M3 arm64)
+        run: |
+          chmod +x gradlew
+          ./gradlew :shared:iosSimulatorArm64Test :iosAppShared:linkReleaseFrameworkIosArm64 \
+            -PdesktopOnly=true -PincludeIos=true \
+            -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" \
+            -Pkotlin.native.jvmargs="-Xmx5g" \
+            --no-daemon
+          mkdir -p iosApp/Frameworks
+          cp -R iosAppShared/build/bin/iosArm64/releaseFramework/QuasarIosUI.framework iosApp/Frameworks/
+
+      - name: Install XcodeGen & Generate Xcode Project
+        run: |
+          brew install xcodegen
+          cd iosApp
+          xcodegen generate
+
+      - name: Build iOS App (iphoneos arm64)
+        run: |
+          cd iosApp
+          xcodebuild \
+            -project QuasarPlayer.xcodeproj \
+            -scheme QuasarPlayer \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Ad-hoc Sign & Package IPA
+        run: |
+          APP_PATH=$(find iosApp/build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then echo "Built .app not found!"; exit 1; fi
+          plutil -p "$APP_PATH/Info.plist" | grep -q "UILaunchStoryboardName"
+          plutil -p "$APP_PATH/Info.plist" | grep -q "CADisableMinimumFrameDurationOnPhone"
+          plutil -p "$APP_PATH/Info.plist" | grep -q "UIBackgroundModes"
+          codesign --force --sign - --timestamp=none "$APP_PATH"
+          codesign --verify --verbose=2 "$APP_PATH"
+          mkdir -p dist/Payload
+          cp -R "$APP_PATH" dist/Payload/
+          cd dist
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || inputs.version_tag }}"
+          zip -qry "QuasarPlayer-${TAG}-ios.ipa" Payload
+          rm -rf Payload
+          ls -lh "QuasarPlayer-${TAG}-ios.ipa"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: dist/*.ipa
+
   publish-release:
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-    needs: [build-windows-x64, build-macos-arm64, build-macos-x64, build-linux-x64]
+    needs: [build-windows-x64, build-macos-arm64, build-macos-x64, build-linux-x64, build-ios-ipa]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

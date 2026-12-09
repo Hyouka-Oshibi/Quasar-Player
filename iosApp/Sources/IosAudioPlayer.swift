@@ -29,18 +29,38 @@ final class IosAudioPlayer: ObservableObject {
         self.settings = settings
         self.shuffleEnabled = settings.shuffleEnabled
         self.repeatMode = settings.repeatMode
-        configureAudioSession()
+        applyAudioSessionOptions()
         configureRemoteCommands()
+        observeAudioInterruptions()
         startSleepWatcher()
     }
 
-    private func configureAudioSession() {
+    func applyAudioSessionOptions() {
         let session = AVAudioSession.sharedInstance()
+        let opts: AVAudioSession.CategoryOptions = settings.ignoreAudioFocus ? [.mixWithOthers] : []
         do {
-            try session.setCategory(.playback, mode: .default)
+            try session.setCategory(.playback, mode: .default, options: opts)
             try session.setActive(true)
         } catch {
             print("AVAudioSession setup error: \(error)")
+        }
+    }
+
+    private func observeAudioInterruptions() {
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            guard let self else { return }
+            let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let type = typeVal.flatMap { AVAudioSession.InterruptionType(rawValue: $0) }
+            Task { @MainActor in
+                if type == .began && self.settings.ignoreAudioFocus && self.isPlaying {
+                    self.applyAudioSessionOptions()
+                    self.player?.play()
+                }
+            }
         }
     }
 

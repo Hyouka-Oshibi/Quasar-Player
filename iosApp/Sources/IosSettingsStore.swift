@@ -13,6 +13,13 @@ final class IosSettingsStore: ObservableObject {
     @Published var artworkAspectMode: ArtworkAspectMode {
         didSet { defaults.set(artworkAspectMode.name, forKey: Keys.artworkAspectMode) }
     }
+    @Published var ignoreAudioFocus: Bool {
+        didSet { defaults.set(ignoreAudioFocus, forKey: Keys.ignoreAudioFocus) }
+    }
+    @Published var musicFolderDisplay: String {
+        didSet { defaults.set(musicFolderDisplay, forKey: Keys.musicFolderDisplay) }
+    }
+    private var activeScopedFolderURL: URL? = nil
     @Published var shuffleEnabled: Bool {
         didSet { defaults.set(shuffleEnabled, forKey: Keys.shuffleEnabled) }
     }
@@ -32,6 +39,9 @@ final class IosSettingsStore: ObservableObject {
     private enum Keys {
         static let theme = "quasar_theme"
         static let artworkAspectMode = "quasar_artwork_aspect_mode"
+        static let ignoreAudioFocus = "quasar_ignore_audio_focus"
+        static let musicFolderDisplay = "quasar_music_folder_display"
+        static let musicFolderBookmark = "quasar_music_folder_bookmark"
         static let shuffleEnabled = "quasar_shuffle"
         static let repeatMode = "quasar_repeat"
         static let sleepModeEnabled = "quasar_sleep_enabled"
@@ -54,6 +64,9 @@ final class IosSettingsStore: ObservableObject {
 
         let savedAspect = defaults.string(forKey: Keys.artworkAspectMode)
         self.artworkAspectMode = ArtworkAspectMode.companion.fromString(value: savedAspect)
+        self.ignoreAudioFocus = defaults.bool(forKey: Keys.ignoreAudioFocus)
+        self.musicFolderDisplay = defaults.string(forKey: Keys.musicFolderDisplay)
+            ?? "Files → On My iPhone → Quasar Player"
         self.shuffleEnabled = defaults.bool(forKey: Keys.shuffleEnabled)
         self.repeatMode = defaults.integer(forKey: Keys.repeatMode)
         self.sleepModeEnabled = defaults.bool(forKey: Keys.sleepModeEnabled)
@@ -87,6 +100,47 @@ final class IosSettingsStore: ObservableObject {
     func applySyncedSleep(enabled: Bool, endTimestampMs: Int64) {
         sleepModeEnabled = enabled
         sleepModeEndTimestamp = enabled ? endTimestampMs : 0
+    }
+
+    func setCustomMusicFolder(url: URL) {
+        if let prev = activeScopedFolderURL {
+            prev.stopAccessingSecurityScopedResource()
+            activeScopedFolderURL = nil
+        }
+        let granted = url.startAccessingSecurityScopedResource()
+        if granted {
+            activeScopedFolderURL = url
+        }
+        if let bookmark = try? url.bookmarkData(
+            options: .minimalBookmark,
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) {
+            defaults.set(bookmark, forKey: Keys.musicFolderBookmark)
+        }
+        let label = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        musicFolderDisplay = label.isEmpty ? url.path : "Files → \(label)"
+    }
+
+    func resolveCustomMusicFolderURL() -> URL? {
+        if let active = activeScopedFolderURL {
+            return active
+        }
+        guard let bookmark = defaults.data(forKey: Keys.musicFolderBookmark) else { return nil }
+        var isStale = false
+        guard let url = try? URL(
+            resolvingBookmarkData: bookmark,
+            options: [],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) else { return nil }
+        if url.startAccessingSecurityScopedResource() {
+            activeScopedFolderURL = url
+        }
+        if isStale, let refreshed = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) {
+            defaults.set(refreshed, forKey: Keys.musicFolderBookmark)
+        }
+        return url
     }
 
     func loadOrCreateSyncIdentity() -> SyncIdentity {

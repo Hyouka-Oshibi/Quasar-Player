@@ -18,9 +18,17 @@ final class IosLibraryStore: ObservableObject {
     @Published var isScanning: Bool = false
 
     private let fm = FileManager.default
+    private let settings: IosSettingsStore?
     private let supportedExtensions: Set<String> = ["m4a", "mp3", "aac", "wav", "flac", "alac", "caf", "mp4"]
 
+    init(settings: IosSettingsStore? = nil) {
+        self.settings = settings
+    }
+
     var musicDirectory: URL {
+        if let custom = settings?.resolveCustomMusicFolderURL() {
+            return custom
+        }
         let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let dir = docs.appendingPathComponent("QuasarPlayer", isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)

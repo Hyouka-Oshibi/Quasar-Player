@@ -45,6 +45,8 @@ data class IosUiSnapshot(
     val isForeground: Boolean = true,
     val theme: AppTheme = AppTheme.SYSTEM,
     val artworkAspectMode: ArtworkAspectMode = ArtworkAspectMode.ADAPTIVE,
+    val ignoreAudioFocus: Boolean = false,
+    val musicFolderDisplay: String = "Files → On My iPhone → Quasar Player",
     val sleepModeEnabled: Boolean = false,
     val sleepModeEndTimestamp: Long = 0L,
     val tracks: List<Track> = emptyList(),
@@ -114,6 +116,8 @@ interface IosPlatformActions {
 
     fun setTheme(theme: AppTheme)
     fun setArtworkAspectMode(mode: ArtworkAspectMode)
+    fun setIgnoreAudioFocus(enabled: Boolean)
+    fun pickMusicFolder()
     fun setSleepTimerMinutes(minutes: Int)
     fun clearSleepTimer()
 

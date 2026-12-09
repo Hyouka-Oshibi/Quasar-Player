@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import Combine
 import QuasarIosUI
 
@@ -59,10 +60,11 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
 
     private var cancellables = Set<AnyCancellable>()
     private var isForeground: Bool = true
+    private var activeFolderPickerDelegate: FolderPickerDelegate? = nil
 
     override init() {
         let s = IosSettingsStore()
-        let l = IosLibraryStore()
+        let l = IosLibraryStore(settings: s)
         let p = IosAudioPlayer(settings: s)
         let d = IosDownloader(library: l)
         let sy = IosSyncController(settings: s, player: p, library: l)
@@ -121,6 +123,8 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
             isForeground: isForeground,
             theme: settings.theme,
             artworkAspectMode: settings.artworkAspectMode,
+            ignoreAudioFocus: settings.ignoreAudioFocus,
+            musicFolderDisplay: settings.musicFolderDisplay,
             sleepModeEnabled: settings.sleepModeEnabled,
             sleepModeEndTimestamp: settings.sleepModeEndTimestamp,
             tracks: library.tracks,
@@ -261,6 +265,38 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
         Task { @MainActor in settings.artworkAspectMode = mode }
     }
 
+    nonisolated func setIgnoreAudioFocus(enabled: Bool) {
+        Task { @MainActor in
+            settings.ignoreAudioFocus = enabled
+            player.applyAudioSessionOptions()
+        }
+    }
+
+    nonisolated func pickMusicFolder() {
+        Task { @MainActor in
+            guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                  let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+            picker.allowsMultipleSelection = false
+            let delegate = FolderPickerDelegate { [weak self] url in
+                guard let self else { return }
+                self.activeFolderPickerDelegate = nil
+                if let url {
+                    self.settings.setCustomMusicFolder(url: url)
+                    Task {
+                        await self.library.rescan()
+                        self.pushSnapshot()
+                    }
+                }
+            }
+            self.activeFolderPickerDelegate = delegate
+            picker.delegate = delegate
+            var top = root
+            while let presented = top.presentedViewController { top = presented }
+            top.present(picker, animated: true)
+        }
+    }
+
     nonisolated func setSleepTimerMinutes(minutes: Int32) {
         Task { @MainActor in
             settings.setSleepTimer(minutes: Int(minutes))
@@ -363,5 +399,21 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
                 await UIApplication.shared.open(parsed)
             }
         }
+    }
+}
+
+private final class FolderPickerDelegate: NSObject, UIDocumentPickerDelegate {
+    private let onComplete: (URL?) -> Void
+
+    init(onComplete: @escaping (URL?) -> Void) {
+        self.onComplete = onComplete
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        onComplete(urls.first)
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        onComplete(nil)
     }
 }
