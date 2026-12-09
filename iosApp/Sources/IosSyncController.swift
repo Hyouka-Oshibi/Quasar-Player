@@ -1,5 +1,5 @@
 import Foundation
-import QuasarShared
+import QuasarIosUI
 
 @MainActor
 final class IosSyncController: ObservableObject {

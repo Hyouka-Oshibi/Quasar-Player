@@ -1,7 +1,7 @@
 import Foundation
 import AVFoundation
 import CryptoKit
-import QuasarShared
+import QuasarIosUI
 
 @MainActor
 final class IosLibraryStore: ObservableObject {

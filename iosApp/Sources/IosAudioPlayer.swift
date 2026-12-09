@@ -2,7 +2,7 @@ import Foundation
 import AVFoundation
 import MediaPlayer
 import UIKit
-import QuasarShared
+import QuasarIosUI
 
 @MainActor
 final class IosAudioPlayer: ObservableObject {

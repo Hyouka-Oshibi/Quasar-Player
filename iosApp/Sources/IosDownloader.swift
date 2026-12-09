@@ -1,5 +1,5 @@
 import Foundation
-import QuasarShared
+import QuasarIosUI
 import YTDLP
 
 struct IosDownloadTask: Identifiable {

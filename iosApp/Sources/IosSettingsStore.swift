@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
-import QuasarShared
+import QuasarIosUI
 
 @MainActor
 final class IosSettingsStore: ObservableObject {

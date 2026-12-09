@@ -1,169 +1,321 @@
 import SwiftUI
-import QuasarShared
-
-enum QuasarTab: Int, CaseIterable {
-    case library = 0
-    case search = 1
-    case playing = 2
-    case sync = 3
-    case settings = 4
-}
+import UIKit
+import Combine
+import QuasarIosUI
 
 @main
 struct QuasarPlayerApp: App {
-    @StateObject private var settings: IosSettingsStore
-    @StateObject private var library: IosLibraryStore
-    @StateObject private var player: IosAudioPlayer
-    @StateObject private var downloader: IosDownloader
-    @StateObject private var sync: IosSyncController
-
+    @StateObject private var bridge = IosComposeBridge()
     @Environment(\.scenePhase) private var scenePhase
 
-    init() {
+    var body: some Scene {
+        WindowGroup {
+            QuasarComposeContainer(bridge: bridge)
+                .ignoresSafeArea(.all)
+                .preferredColorScheme(bridge.settings.preferredColorScheme)
+                .onChange(of: scenePhase) { newPhase in
+                    bridge.setForeground(newPhase == .active)
+                }
+        }
+    }
+}
+
+private struct QuasarComposeContainer: UIViewControllerRepresentable {
+    let bridge: IosComposeBridge
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        QuasarIosEntryKt.MainViewController(
+            stateHolder: bridge.stateHolder,
+            actions: bridge
+        )
+    }
+
+    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
+}
+
+@MainActor
+final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
+    let settings: IosSettingsStore
+    let library: IosLibraryStore
+    let player: IosAudioPlayer
+    let downloader: IosDownloader
+    let sync: IosSyncController
+    let stateHolder = IosUiStateHolder()
+
+    private var cancellables = Set<AnyCancellable>()
+    private var isForeground: Bool = true
+
+    override init() {
         let s = IosSettingsStore()
         let l = IosLibraryStore()
         let p = IosAudioPlayer(settings: s)
         let d = IosDownloader(library: l)
         let sy = IosSyncController(settings: s, player: p, library: l)
-        _settings = StateObject(wrappedValue: s)
-        _library = StateObject(wrappedValue: l)
-        _player = StateObject(wrappedValue: p)
-        _downloader = StateObject(wrappedValue: d)
-        _sync = StateObject(wrappedValue: sy)
-    }
+        self.settings = s
+        self.library = l
+        self.player = p
+        self.downloader = d
+        self.sync = sy
+        super.init()
 
-    var body: some Scene {
-        WindowGroup {
-            QuasarRootView()
-                .environmentObject(settings)
-                .environmentObject(library)
-                .environmentObject(player)
-                .environmentObject(downloader)
-                .environmentObject(sync)
-                .preferredColorScheme(settings.preferredColorScheme)
-                .task {
-                    await library.rescan()
-                }
-                .onChange(of: scenePhase) { newPhase in
-                    let active = (newPhase == .active)
-                    player.isForeground = active
-                    if active {
-                        player.syncPositionNow()
-                    }
-                }
+        let push: () -> Void = { [weak self] in
+            Task { @MainActor in self?.pushSnapshot() }
+        }
+        s.objectWillChange.sink { _ in push() }.store(in: &cancellables)
+        l.objectWillChange.sink { _ in push() }.store(in: &cancellables)
+        p.objectWillChange.sink { _ in push() }.store(in: &cancellables)
+        d.objectWillChange.sink { _ in push() }.store(in: &cancellables)
+        sy.objectWillChange.sink { _ in push() }.store(in: &cancellables)
+
+        pushSnapshot()
+        Task {
+            await l.rescan()
+            self.pushSnapshot()
         }
     }
-}
 
-struct QuasarRootView: View {
-    @EnvironmentObject var player: IosAudioPlayer
-    @EnvironmentObject var sync: IosSyncController
-    @Environment(\.colorScheme) private var scheme
+    func setForeground(_ active: Bool) {
+        isForeground = active
+        player.isForeground = active
+        if active {
+            player.syncPositionNow()
+        }
+        pushSnapshot()
+    }
 
-    @State private var selectedTab: QuasarTab = .library
-
-    var body: some View {
-        let colors = QuasarColors.forScheme(scheme)
-
-        VStack(spacing: 0) {
-            ZStack {
-                colors.background.ignoresSafeArea()
-                switch selectedTab {
-                case .library:
-                    LibraryView(onJumpToPlaying: { selectedTab = .playing })
-                case .search:
-                    SearchView(onJumpToPlaying: { selectedTab = .playing })
-                case .playing:
-                    PlayingView(onJumpToLibrary: { selectedTab = .library })
-                case .sync:
-                    SyncView()
-                case .settings:
-                    SettingsView()
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            // Custom Material 3 Cosmic OLED / Starlight Bottom Navigation Bar (matches Android 1:1)
-            QuasarBottomNavBar(
-                colors: colors,
-                selectedTab: $selectedTab,
-                isPlaying: player.isPlaying,
-                inviteCount: sync.incomingInvites.count
+    private func pushSnapshot() {
+        let downloads = downloader.activeDownloads.map { item in
+            IosDownloadItem(
+                id: item.id,
+                title: item.title,
+                progress: Float(item.progress),
+                status: item.status,
+                isFailed: item.isFailed
             )
         }
-        .background(colors.background.ignoresSafeArea())
+        let imp = downloader.importState
+        let importBanner = IosImportBannerState(
+            isImporting: imp.isImporting,
+            playlistName: imp.playlistName,
+            completedCount: Int32(imp.completedCount),
+            totalCount: Int32(imp.totalCount),
+            currentTitle: imp.currentTitle,
+            summaryMessage: imp.summaryMessage
+        )
+        let snap = IosUiSnapshot(
+            isForeground: isForeground,
+            theme: settings.theme,
+            artworkAspectMode: settings.artworkAspectMode,
+            sleepModeEnabled: settings.sleepModeEnabled,
+            sleepModeEndTimestamp: settings.sleepModeEndTimestamp,
+            tracks: library.tracks,
+            playlists: library.playlists,
+            isScanning: library.isScanning,
+            currentTrack: player.currentTrack,
+            previousTrack: nil,
+            nextTrack: nil,
+            isPlaying: player.isPlaying,
+            currentPositionMs: player.currentPositionMs,
+            durationMs: player.durationMs,
+            shuffleEnabled: player.shuffleEnabled,
+            repeatMode: Int32(player.repeatMode),
+            activePlaylistName: player.activePlaylistName,
+            activeDownloads: downloads,
+            importBanner: importBanner,
+            ytdlpVersion: downloader.ytdlpVersion,
+            syncIdentity: sync.identity,
+            syncPeers: sync.peers,
+            syncInvites: sync.incomingInvites,
+            syncLocalIp: sync.localIp,
+            syncStatusMessage: sync.statusMessage
+        )
+        stateHolder.update(snapshot: snap)
     }
-}
 
-private struct QuasarBottomNavBar: View {
-    let colors: QuasarColors
-    @Binding var selectedTab: QuasarTab
-    let isPlaying: Bool
-    let inviteCount: Int
+    // MARK: - IosPlatformActions
 
-    var body: some View {
-        VStack(spacing: 0) {
-            Rectangle()
-                .fill(colors.outlineVariant.opacity(0.45))
-                .frame(height: 0.75)
-
-            HStack(spacing: 0) {
-                navItem(tab: .library, label: "Library", icon: "folder.fill", badge: 0)
-                navItem(tab: .search, label: "Search", icon: "magnifyingglass", badge: 0)
-                navItem(
-                    tab: .playing,
-                    label: isPlaying ? "Playing" : "Pausing",
-                    icon: isPlaying ? "play.fill" : "pause.fill",
-                    badge: 0
-                )
-                navItem(tab: .sync, label: "Sync", icon: "wifi", badge: inviteCount)
-                navItem(tab: .settings, label: "Settings", icon: "gearshape.fill", badge: 0)
-            }
-            .padding(.top, 8)
-            .padding(.bottom, 6)
-            .padding(.horizontal, 6)
-            .background(colors.surfaceLow.ignoresSafeArea(edges: .bottom))
+    nonisolated func playTracks(tracks: [Track], startIndex: Int32, playlistName: String?) {
+        Task { @MainActor in
+            player.playTracks(tracks, startIndex: Int(startIndex), playlistName: playlistName)
         }
     }
 
-    @ViewBuilder
-    private func navItem(tab: QuasarTab, label: String, icon: String, badge: Int) -> some View {
-        let isSelected = selectedTab == tab
-        Button {
-            selectedTab = tab
-        } label: {
-            VStack(spacing: 4) {
-                ZStack(alignment: .topTrailing) {
-                    ZStack {
-                        if isSelected {
-                            Capsule()
-                                .fill(colors.primaryContainer)
-                                .frame(width: 56, height: 30)
-                        }
-                        Image(systemName: icon)
-                            .font(.system(size: 16, weight: isSelected ? .bold : .medium))
-                            .foregroundColor(isSelected ? colors.onPrimaryContainer : colors.onSurfaceVariant)
-                    }
-                    .frame(width: 56, height: 30)
+    nonisolated func togglePlayPause() {
+        Task { @MainActor in player.togglePlayPause() }
+    }
 
-                    if badge > 0 {
-                        Text("\(min(badge, 9))")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundColor(colors.onPrimary)
-                            .frame(width: 16, height: 16)
-                            .background(colors.primary)
-                            .clipShape(Circle())
-                            .offset(x: 2, y: -4)
-                    }
-                }
-                Text(label)
-                    .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                    .foregroundColor(isSelected ? colors.primary : colors.onSurfaceVariant)
-                    .lineLimit(1)
+    nonisolated func skipToNext() {
+        Task { @MainActor in player.skipToNext() }
+    }
+
+    nonisolated func skipToPrevious() {
+        Task { @MainActor in player.skipToPrevious() }
+    }
+
+    nonisolated func toggleShuffle() {
+        Task { @MainActor in player.toggleShuffle() }
+    }
+
+    nonisolated func cycleRepeatMode() {
+        Task { @MainActor in player.cycleRepeatMode() }
+    }
+
+    nonisolated func seekTo(ms: Int64) {
+        Task { @MainActor in player.seekTo(ms: ms) }
+    }
+
+    nonisolated func rescanLibrary() {
+        Task { @MainActor in await library.rescan() }
+    }
+
+    nonisolated func createPlaylist(name: String, trackIds: [String]) {
+        Task { @MainActor in library.createPlaylist(name: name, trackIds: trackIds) }
+    }
+
+    nonisolated func addTrackToPlaylist(track: Track, playlistName: String) {
+        Task { @MainActor in
+            if let pl = library.playlists.first(where: { $0.name == playlistName }) {
+                library.addTracks([track], toPlaylist: pl)
             }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+    }
+
+    nonisolated func deleteTrack(track: Track) {
+        Task { @MainActor in library.deleteTrack(track) }
+    }
+
+    nonisolated func deletePlaylist(playlistName: String) {
+        Task { @MainActor in
+            if let pl = library.playlists.first(where: { $0.name == playlistName }) {
+                library.deletePlaylist(pl)
+            }
+        }
+    }
+
+    nonisolated func updatePlaylistTrackOrder(playlistName: String, trackIds: [String]) {
+        Task { @MainActor in
+            if let pl = library.playlists.first(where: { $0.name == playlistName }) {
+                library.updatePlaylistTrackOrder(pl, newTrackIds: trackIds)
+            }
+        }
+    }
+
+    nonisolated func searchOnline(query: String, source: SourceType, onResult: @escaping ([SearchResult], String?) -> Void) {
+        Task { @MainActor in
+            do {
+                let found = try await downloader.search(query: query, source: source)
+                onResult(found, nil)
+            } catch {
+                onResult([], error.localizedDescription)
+            }
+        }
+    }
+
+    nonisolated func downloadResult(result: SearchResult) {
+        Task { @MainActor in _ = await downloader.download(result: result) }
+    }
+
+    nonisolated func cancelDownload(taskId: String) {
+        Task { @MainActor in downloader.cancelDownload(id: taskId) }
+    }
+
+    nonisolated func importSharedPlaylist(shared: SharedPlaylist) {
+        Task { @MainActor in await downloader.importSharedPlaylist(shared) }
+    }
+
+    nonisolated func importSingleSharedTrack(shared: SharedTrack) {
+        Task { @MainActor in
+            if let t = await downloader.importSingleSharedTrack(shared) {
+                player.playTracks([t], startIndex: 0)
+            }
+        }
+    }
+
+    nonisolated func dismissImportSummary() {
+        Task { @MainActor in downloader.importState.summaryMessage = nil }
+    }
+
+    nonisolated func setTheme(theme: AppTheme) {
+        Task { @MainActor in
+            settings.theme = theme
+            objectWillChange.send()
+        }
+    }
+
+    nonisolated func setArtworkAspectMode(mode: ArtworkAspectMode) {
+        Task { @MainActor in settings.artworkAspectMode = mode }
+    }
+
+    nonisolated func setSleepTimerMinutes(minutes: Int32) {
+        Task { @MainActor in settings.setSleepTimer(minutes: Int(minutes)) }
+    }
+
+    nonisolated func clearSleepTimer() {
+        Task { @MainActor in settings.clearSleepTimer() }
+    }
+
+    nonisolated func syncScanNow() {
+        Task { @MainActor in sync.scanNow() }
+    }
+
+    nonisolated func syncUpdateDeviceName(name: String) {
+        Task { @MainActor in sync.updateDeviceName(name) }
+    }
+
+    nonisolated func syncCreateGroup(name: String) {
+        Task { @MainActor in sync.createGroup(name) }
+    }
+
+    nonisolated func syncLeaveGroup() {
+        Task { @MainActor in sync.leaveGroup() }
+    }
+
+    nonisolated func syncInvitePeer(peer: SyncPeer) {
+        Task { @MainActor in sync.invitePeer(peer) }
+    }
+
+    nonisolated func syncAcceptInvite(invite: SyncGroupInvite) {
+        Task { @MainActor in sync.acceptInvite(invite) }
+    }
+
+    nonisolated func syncDeclineInvite(invite: SyncGroupInvite) {
+        Task { @MainActor in sync.declineInvite(invite) }
+    }
+
+    nonisolated func syncAddManualPeer(address: String) {
+        Task { @MainActor in sync.addManualPeer(address) }
+    }
+
+    nonisolated func syncSendCommand(peer: SyncPeer, action: SyncCommandAction) {
+        Task { @MainActor in sync.sendCommand(to: peer, action: action) }
+    }
+
+    nonisolated func syncFetchPeerLibrary(peer: SyncPeer, onResult: @escaping (SyncRemoteLibrary?, String?) -> Void) {
+        Task { @MainActor in
+            sync.fetchPeerLibrary(peer) { lib, err in
+                onResult(lib, err)
+            }
+        }
+    }
+
+    nonisolated func shareText(text: String) {
+        Task { @MainActor in
+            guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                  let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
+            let vc = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+            if let pop = vc.popoverPresentationController {
+                pop.sourceView = root.view
+                pop.sourceRect = CGRect(x: root.view.bounds.midX, y: root.view.bounds.midY, width: 0, height: 0)
+            }
+            var top = root
+            while let presented = top.presentedViewController { top = presented }
+            top.present(vc, animated: true)
+        }
+    }
+
+    nonisolated func copyToClipboard(text: String) {
+        Task { @MainActor in
+            UIPasteboard.general.string = text
+        }
     }
 }
