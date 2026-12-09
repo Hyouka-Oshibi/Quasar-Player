@@ -12,6 +12,10 @@
 /app/build
 /desktop/build
 /shared/build
+/iosAppShared/build
+/iosApp/Frameworks
+/iosApp/QuasarPlayer.xcodeproj
+/iosApp/build
 /captures
 .externalNativeBuild
 .cxx

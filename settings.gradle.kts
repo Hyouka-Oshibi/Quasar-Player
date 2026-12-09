@@ -19,3 +19,6 @@ if (providers.gradleProperty("desktopOnly").orNull != "true") {
     include(":app")
 }
 include(":desktop")
+if (providers.gradleProperty("includeIos").orNull == "true") {
+    include(":iosAppShared")
+}

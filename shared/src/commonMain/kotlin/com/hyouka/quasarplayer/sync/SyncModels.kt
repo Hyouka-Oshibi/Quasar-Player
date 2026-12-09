@@ -2,7 +2,9 @@ package com.hyouka.quasarplayer.sync
 
 import com.hyouka.quasarplayer.data.Playlist
 import com.hyouka.quasarplayer.data.Track
+import kotlinx.serialization.Serializable
 
+@Serializable
 enum class SyncCommandAction {
     SHUFFLE,
     PREVIOUS,
@@ -12,6 +14,7 @@ enum class SyncCommandAction {
     PAUSE
 }
 
+@Serializable
 data class SyncPlaybackSnapshot(
     val isPlaying: Boolean = false,
     val trackTitle: String? = null,
@@ -23,14 +26,27 @@ data class SyncPlaybackSnapshot(
     val activePlaylistName: String? = null
 )
 
+@Serializable
+data class SyncSleepState(
+    val enabled: Boolean = false,
+    val endTimestampMs: Long = 0L,
+    val revision: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    val updatedByDeviceId: String = "",
+    val sourceJoinedAtMs: Long = 0L
+)
+
+@Serializable
 data class SyncIdentity(
     val deviceId: String,
     val deviceName: String,
-    val platform: String, // "WINDOWS", "MACOS", "LINUX", "ANDROID"
+    val platform: String, // "WINDOWS", "MACOS", "LINUX", "ANDROID", "IOS"
     val groupId: String? = null,
-    val groupName: String? = null
+    val groupName: String? = null,
+    val groupJoinedAtMs: Long = 0L
 )
 
+@Serializable
 data class SyncPeer(
     val deviceId: String,
     val deviceName: String,
@@ -39,10 +55,13 @@ data class SyncPeer(
     val port: Int,
     val groupId: String? = null,
     val groupName: String? = null,
+    val groupJoinedAtMs: Long = 0L,
     val playback: SyncPlaybackSnapshot = SyncPlaybackSnapshot(),
+    val sleep: SyncSleepState = SyncSleepState(),
     val lastSeenMs: Long = 0L
 )
 
+@Serializable
 data class SyncGroupInvite(
     val groupId: String,
     val groupName: String,
@@ -53,6 +72,7 @@ data class SyncGroupInvite(
     val receivedAtMs: Long = 0L
 )
 
+@Serializable
 data class SyncRemoteTrack(
     val id: String,
     val title: String,
@@ -62,6 +82,7 @@ data class SyncRemoteTrack(
     val isDownloadable: Boolean
 )
 
+@Serializable
 data class SyncRemotePlaylist(
     val name: String,
     val author: String?,
@@ -71,6 +92,7 @@ data class SyncRemotePlaylist(
     val shareCode: String
 )
 
+@Serializable
 data class SyncRemoteLibrary(
     val deviceId: String,
     val deviceName: String,
@@ -85,4 +107,7 @@ interface SyncHostBridge {
     fun getLocalPlaylists(): List<Playlist>
     fun readTrackPurl(track: Track): String?
     fun onIdentityChanged(identity: SyncIdentity)
+    fun getSleepEnabled(): Boolean = false
+    fun getSleepEndTimestampMs(): Long = 0L
+    fun applySyncedSleepState(enabled: Boolean, endTimestampMs: Long) {}
 }

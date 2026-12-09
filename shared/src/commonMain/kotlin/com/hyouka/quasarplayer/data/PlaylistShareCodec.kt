@@ -1,15 +1,9 @@
 package com.hyouka.quasarplayer.data
 
 import com.hyouka.quasarplayer.source.SourceType
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.InputStream
-import java.net.URLDecoder
-import java.net.URLEncoder
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.charset.StandardCharsets
-import java.util.Base64
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.math.abs
 
 sealed class SharedTrackItem {
     data class YouTube(val videoId: String) : SharedTrackItem()
@@ -89,6 +83,9 @@ object PlaylistShareCodec {
     private val ytIdRegex = Regex("^[A-Za-z0-9_-]{11}$")
     private val scNumericIdRegex = Regex("^\\d{5,10}$")
     private val scDoubleIdRegex = Regex("^\\d+\\.\\d+(?:[eE]\\+?\\d+)?$")
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private val base64UrlNoPad = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT_OPTIONAL)
 
     fun encodeTrack(
         track: Track,
@@ -255,7 +252,6 @@ object PlaylistShareCodec {
             else -> return null
         }
 
-        // Extract the contiguous share token so extra surrounding chat text is ignored
         val tail = rawInput.substring(startIdx)
         val endIdx = tail.indexOfFirst { it.isWhitespace() }
         val token = if (endIdx == -1) tail else tail.substring(0, endIdx)
@@ -326,7 +322,6 @@ object PlaylistShareCodec {
             val ytId = extractYouTubeIdFromUrl(url)
             if (ytId != null) return SharedTrackItem.YouTube(ytId)
 
-            // Unlisted SoundCloud tracks with secret tokens (/s-xxxxx) must preserve full URL
             if (url.contains("soundcloud.com", ignoreCase = true) && url.contains("/s-")) {
                 return SharedTrackItem.DirectUrl(url)
             }
@@ -354,7 +349,6 @@ object PlaylistShareCodec {
         track: Track,
         readPurl: (Track) -> String? = { null }
     ): ExtractedTrackSource {
-        // 1. Stored fields on Track
         val storedUrl = track.sourceUrl?.trim()?.ifEmpty { null }
         val storedId = track.sourceId?.trim()?.ifEmpty { null }
         val storedType = when (track.sourceType?.uppercase()) {
@@ -384,15 +378,11 @@ object PlaylistShareCodec {
             }
         }
 
-        // 2. Check filename pattern "$title [$id].ext"
         val fromFilename = extractSourceFromFilename(extractFilename(track.uri))
         if (fromFilename.sourceType != null && fromFilename.sourceId != null) {
-            // If it's a SoundCloud numeric ID and we don't have a URL, still prefer returning it directly;
-            // only read purl when filename didn't identify it.
             return fromFilename
         }
 
-        // 3. Fallback: read embedded purl/comment URL from Opus header
         val purl = try {
             readPurl(track)?.trim()?.ifEmpty { null }
         } catch (_: Exception) {
@@ -440,20 +430,20 @@ object PlaylistShareCodec {
         val byScId = mutableMapOf<String, Track>()
         val byNormalizedUrl = mutableMapOf<String, Track>()
 
-        // First pass: fast index using stored fields and filenames (no file I/O)
         val unindexedTracks = mutableListOf<Track>()
         for (track in libraryTracks) {
             val fast = extractTrackSource(track) { null }
             var indexed = false
             if (fast.sourceType == SourceType.YOUTUBE && !fast.sourceId.isNullOrBlank()) {
-                byYtId.putIfAbsent(fast.sourceId, track)
+                if (!byYtId.containsKey(fast.sourceId)) byYtId[fast.sourceId] = track
                 indexed = true
             } else if (fast.sourceType == SourceType.SOUNDCLOUD && !fast.sourceId.isNullOrBlank()) {
-                byScId.putIfAbsent(fast.sourceId, track)
+                if (!byScId.containsKey(fast.sourceId)) byScId[fast.sourceId] = track
                 indexed = true
             }
             if (!fast.sourceUrl.isNullOrBlank()) {
-                byNormalizedUrl.putIfAbsent(normalizeUrl(fast.sourceUrl), track)
+                val norm = normalizeUrl(fast.sourceUrl)
+                if (!byNormalizedUrl.containsKey(norm)) byNormalizedUrl[norm] = track
                 indexed = true
             }
             if (!indexed) {
@@ -461,7 +451,6 @@ object PlaylistShareCodec {
             }
         }
 
-        // Only read Opus purl tags for unindexed tracks if the shared playlist has DirectUrl/YT/SC entries
         val needsUrlScan = shared.items.any {
             it is SharedTrackItem.DirectUrl || it is SharedTrackItem.SoundCloudId || it is SharedTrackItem.YouTube
         }
@@ -469,10 +458,13 @@ object PlaylistShareCodec {
             for (track in unindexedTracks) {
                 val purl = try { readPurl(track)?.trim()?.ifEmpty { null } } catch (_: Exception) { null } ?: continue
                 val ytId = extractYouTubeIdFromUrl(purl)
-                if (ytId != null) {
-                    byYtId.putIfAbsent(ytId, track)
+                if (ytId != null && !byYtId.containsKey(ytId)) {
+                    byYtId[ytId] = track
                 }
-                byNormalizedUrl.putIfAbsent(normalizeUrl(purl), track)
+                val norm = normalizeUrl(purl)
+                if (!byNormalizedUrl.containsKey(norm)) {
+                    byNormalizedUrl[norm] = track
+                }
             }
         }
 
@@ -514,40 +506,41 @@ object PlaylistShareCodec {
     }
 
     /**
-     * Reads the `purl` (or URL `comment`) tag from an Ogg Opus file's OpusTags Vorbis comment header.
-     * Parses Ogg pages properly so embedded artwork packets won't break parsing.
+     * Pure-Kotlin multiplatform Ogg OpusTags `purl` / URL `comment` extractor.
+     * Parses Ogg pages directly from raw header bytes so embedded artwork packets won't break parsing.
      */
-    fun extractPurlFromOpusStream(input: InputStream): String? {
-        val opusTagsBytes = readOpusTagsPacket(input) ?: return null
+    fun extractPurlFromOpusBytes(data: ByteArray): String? {
+        val opusTagsBytes = readOpusTagsPacket(data) ?: return null
         if (opusTagsBytes.size < 16) return null
-        val magic = String(opusTagsBytes, 0, 8, StandardCharsets.US_ASCII)
-        if (magic != "OpusTags") return null
+        if (opusTagsBytes.decodeToString(0, 8) != "OpusTags") return null
 
-        val buf = ByteBuffer.wrap(opusTagsBytes).order(ByteOrder.LITTLE_ENDIAN)
-        buf.position(8)
+        var pos = 8
+        fun readIntLE(): Int {
+            val v = (opusTagsBytes[pos].toInt() and 0xFF) or
+                ((opusTagsBytes[pos + 1].toInt() and 0xFF) shl 8) or
+                ((opusTagsBytes[pos + 2].toInt() and 0xFF) shl 16) or
+                ((opusTagsBytes[pos + 3].toInt() and 0xFF) shl 24)
+            pos += 4
+            return v
+        }
 
-        if (buf.remaining() < 4) return null
-        val vendorLen = buf.int
-        if (vendorLen < 0 || vendorLen > buf.remaining()) return null
-        buf.position(buf.position() + vendorLen)
+        if (opusTagsBytes.size - pos < 4) return null
+        val vendorLen = readIntLE()
+        if (vendorLen < 0 || vendorLen > opusTagsBytes.size - pos) return null
+        pos += vendorLen
 
-        if (buf.remaining() < 4) return null
-        val commentCount = buf.int
+        if (opusTagsBytes.size - pos < 4) return null
+        val commentCount = readIntLE()
         if (commentCount <= 0 || commentCount > 256) return null
 
         var fallbackCommentUrl: String? = null
         for (i in 0 until commentCount) {
-            if (buf.remaining() < 4) break
-            val len = buf.int
-            if (len < 0) break
-            // Skip giant tags like METADATA_BLOCK_PICTURE if truncated
-            if (len > buf.remaining()) {
-                // Can't read further comments reliably
-                break
-            }
-            val startPos = buf.position()
+            if (opusTagsBytes.size - pos < 4) break
+            val len = readIntLE()
+            if (len < 0 || len > opusTagsBytes.size - pos) break
+            val startPos = pos
             if (len <= 2048) {
-                val commentStr = String(opusTagsBytes, startPos, len, StandardCharsets.UTF_8)
+                val commentStr = opusTagsBytes.decodeToString(startPos, startPos + len)
                 val eqIdx = commentStr.indexOf('=')
                 if (eqIdx > 0) {
                     val key = commentStr.substring(0, eqIdx).lowercase()
@@ -563,25 +556,16 @@ object PlaylistShareCodec {
                     }
                 }
             }
-            buf.position(startPos + len)
+            pos = startPos + len
         }
         return fallbackCommentUrl
     }
 
-    private fun readOpusTagsPacket(input: InputStream, maxBytes: Int = 65536): ByteArray? {
-        val raw = ByteArrayOutputStream()
-        val buf = ByteArray(4096)
-        var total = 0
-        while (total < maxBytes) {
-            val read = input.read(buf, 0, minOf(buf.size, maxBytes - total))
-            if (read <= 0) break
-            raw.write(buf, 0, read)
-            total += read
-        }
-        val data = raw.toByteArray()
+    private fun readOpusTagsPacket(data: ByteArray): ByteArray? {
         if (data.size < 27) return null
 
-        val packetOut = ByteArrayOutputStream()
+        val chunks = mutableListOf<ByteArray>()
+        var totalPacketSize = 0
         var pos = 0
         var capturingTags = false
 
@@ -607,19 +591,21 @@ object PlaylistShareCodec {
 
             if (!capturingTags) {
                 if (payloadEnd - payloadStart >= 8 &&
-                    String(data, payloadStart, 8, StandardCharsets.US_ASCII) == "OpusTags"
+                    data.decodeToString(payloadStart, payloadStart + 8) == "OpusTags"
                 ) {
                     capturingTags = true
-                    packetOut.write(data, payloadStart, payloadEnd - payloadStart)
-                    // If the last segment < 255, the OpusTags packet ended on this page
+                    val slice = data.copyOfRange(payloadStart, payloadEnd)
+                    chunks.add(slice)
+                    totalPacketSize += slice.size
                     if (numSegments > 0 && (data[pos + 27 + numSegments - 1].toInt() and 0xFF) < 255) {
                         break
                     }
                 }
             } else {
-                // Continuation of OpusTags packet across pages
                 if ((headerType and 0x01) != 0) {
-                    packetOut.write(data, payloadStart, payloadEnd - payloadStart)
+                    val slice = data.copyOfRange(payloadStart, payloadEnd)
+                    chunks.add(slice)
+                    totalPacketSize += slice.size
                     if (numSegments > 0 && (data[pos + 27 + numSegments - 1].toInt() and 0xFF) < 255) {
                         break
                     }
@@ -632,7 +618,14 @@ object PlaylistShareCodec {
             pos = payloadStart + payloadLen
         }
 
-        return if (capturingTags) packetOut.toByteArray() else null
+        if (!capturingTags) return null
+        val out = ByteArray(totalPacketSize)
+        var offset = 0
+        for (chunk in chunks) {
+            chunk.copyInto(out, offset)
+            offset += chunk.size
+        }
+        return out
     }
 
     private fun findFuzzyLocalMatch(item: SharedTrackItem.LocalFallback, tracks: List<Track>): Track? {
@@ -647,7 +640,7 @@ object PlaylistShareCodec {
             val trackArtist = track.artist?.let { normalizeText(it) }?.takeIf { it.isNotEmpty() && it != "unknown artist" }
             val artistMatches = targetArtist == null || trackArtist == null || trackArtist == targetArtist
             val trackDurSec = track.durationMs / 1000L
-            val durationMatches = item.durationSec <= 0L || trackDurSec <= 0L || kotlin.math.abs(trackDurSec - item.durationSec) <= 3L
+            val durationMatches = item.durationSec <= 0L || trackDurSec <= 0L || abs(trackDurSec - item.durationSec) <= 3L
 
             artistMatches && durationMatches
         }
@@ -672,13 +665,9 @@ object PlaylistShareCodec {
     }
 
     private fun extractFilename(uriOrPath: String): String {
-        val decoded = try {
-            URLDecoder.decode(uriOrPath, StandardCharsets.UTF_8.name())
-        } catch (_: Exception) {
-            uriOrPath
-        }
+        val decoded = percentDecodeRaw(uriOrPath)
         val afterColon = decoded.substringAfterLast(':')
-        return File(afterColon).name
+        return afterColon.substringAfterLast('/').substringAfterLast('\\')
     }
 
     private fun normalizeUrl(url: String): String {
@@ -701,28 +690,82 @@ object PlaylistShareCodec {
             .trim()
     }
 
-    private fun percentEncode(raw: String): String {
-        return URLEncoder.encode(raw, StandardCharsets.UTF_8.name())
-            .replace("+", "%20")
+    fun percentEncode(raw: String): String {
+        val bytes = raw.encodeToByteArray()
+        val hex = "0123456789ABCDEF"
+        val sb = StringBuilder(bytes.size * 2)
+        for (b in bytes) {
+            val u = b.toInt() and 0xFF
+            val isUnreserved = (u in 'A'.code..'Z'.code) ||
+                (u in 'a'.code..'z'.code) ||
+                (u in '0'.code..'9'.code) ||
+                u == '-'.code || u == '_'.code || u == '.'.code || u == '*'.code
+            if (isUnreserved) {
+                sb.append(u.toChar())
+            } else {
+                sb.append('%')
+                sb.append(hex[u ushr 4])
+                sb.append(hex[u and 0x0F])
+            }
+        }
+        return sb.toString()
     }
 
-    private fun percentDecode(encoded: String): String {
+    fun percentDecode(encoded: String): String = percentDecodeRaw(encoded).trim()
+
+    private fun percentDecodeRaw(encoded: String): String {
         return try {
-            URLDecoder.decode(encoded, StandardCharsets.UTF_8.name()).trim()
+            val out = ByteArray(encoded.length * 3)
+            var outIdx = 0
+            var i = 0
+            while (i < encoded.length) {
+                val c = encoded[i]
+                when {
+                    c == '+' -> {
+                        out[outIdx++] = ' '.code.toByte()
+                        i++
+                    }
+                    c == '%' && i + 2 < encoded.length -> {
+                        val hi = hexVal(encoded[i + 1])
+                        val lo = hexVal(encoded[i + 2])
+                        if (hi >= 0 && lo >= 0) {
+                            out[outIdx++] = ((hi shl 4) or lo).toByte()
+                            i += 3
+                        } else {
+                            out[outIdx++] = '%'.code.toByte()
+                            i++
+                        }
+                    }
+                    else -> {
+                        val utf8 = c.toString().encodeToByteArray()
+                        utf8.copyInto(out, outIdx)
+                        outIdx += utf8.size
+                        i++
+                    }
+                }
+            }
+            out.decodeToString(0, outIdx)
         } catch (_: Exception) {
-            encoded.trim()
+            encoded
         }
     }
 
-    private fun base64UrlEncode(text: String): String {
-        return Base64.getUrlEncoder()
-            .withoutPadding()
-            .encodeToString(text.toByteArray(StandardCharsets.UTF_8))
+    private fun hexVal(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'A'..'F' -> c - 'A' + 10
+        in 'a'..'f' -> c - 'a' + 10
+        else -> -1
     }
 
+    @OptIn(ExperimentalEncodingApi::class)
+    private fun base64UrlEncode(text: String): String {
+        return base64UrlNoPad.encode(text.encodeToByteArray())
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
     private fun base64UrlDecode(encoded: String): String? {
         return try {
-            String(Base64.getUrlDecoder().decode(encoded), StandardCharsets.UTF_8)
+            base64UrlNoPad.decode(encoded).decodeToString()
         } catch (_: Exception) {
             null
         }

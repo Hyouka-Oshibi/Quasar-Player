@@ -41,15 +41,34 @@
 -keep class org.jetbrains.skia.** { *; }
 -keep class androidx.compose.** { *; }
 
-# Keep JAudioTagger dynamic tag readers & OkHttp/Okio internals
+# Keep JAudioTagger dynamic tag readers, OkHttp/Okio, Ktor, and kotlinx.serialization internals
 -keep class org.jaudiotagger.** { *; }
 -keep class okhttp3.** { *; }
 -keep class okio.** { *; }
+-keep class io.ktor.** { *; }
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.AnnotationsKt
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class kotlinx.serialization.json.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class com.hyouka.quasarplayer.**$$serializer { *; }
+-keepclassmembers class com.hyouka.quasarplayer.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.hyouka.quasarplayer.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 
 # Silence missing optional platform/compile-time references in third-party JARs
 -dontwarn org.jaudiotagger.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
+-dontwarn io.ktor.**
+-dontwarn org.slf4j.**
+-dontwarn kotlinx.serialization.**
 -dontwarn com.sun.jna.**
 -dontwarn org.jetbrains.skiko.**
 -dontwarn org.jetbrains.skia.**
