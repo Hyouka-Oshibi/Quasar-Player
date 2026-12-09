@@ -48,7 +48,6 @@ import platform.posix.accept
 import platform.posix.bind
 import platform.posix.close
 import platform.posix.getsockname
-import platform.posix.inet_addr
 import platform.posix.listen
 import platform.posix.recv
 import platform.posix.recvfrom
@@ -180,7 +179,7 @@ private class IosSyncPlatformServer : SyncPlatformServer {
                     sin_len = sizeOf<sockaddr_in>().convert()
                     sin_family = AF_INET.convert()
                     sin_port = swapPort16(udpPort)
-                    sin_addr.s_addr = inet_addr("255.255.255.255")
+                    sin_addr.s_addr = 0xFFFFFFFFu
                 }
                 bytes.usePinned { pinned ->
                     sendto(
