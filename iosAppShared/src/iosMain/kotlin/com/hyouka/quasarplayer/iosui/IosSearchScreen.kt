@@ -230,6 +230,8 @@ fun IosSearchScreen(
                                 Text(
                                     text = if (task.isFailed) "Failed"
                                     else if (isComplete) "Done"
+                                    else if (task.status.isNotBlank()) task.status
+                                    else if (task.progress < 0f) "Resolving..."
                                     else "${(task.progress * 100).toInt()}%",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (task.isFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
@@ -243,10 +245,16 @@ fun IosSearchScreen(
                             }
                             Spacer(modifier = Modifier.height(2.dp))
                             if (!task.isFailed && task.progress < 1f) {
-                                LinearProgressIndicator(
-                                    progress = { task.progress.coerceIn(0f, 1f) },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                if (task.progress < 0f) {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        progress = { task.progress.coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                             }
                         }
                     }

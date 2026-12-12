@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: "Release tag label (e.g. 0.10.4)"
+        description: "Release tag label (e.g. 0.10.5)"
         required: false
-        default: "0.10.4"
+        default: "0.10.5"
 
 permissions:
   contents: write
@@ -77,7 +77,7 @@ jobs:
           chmod +x gradlew
           ./gradlew :app:assembleRelease --no-daemon
           mkdir -p dist
-          cp app/build/outputs/apk/release/QuasarPlayer.0.10.4.apk dist/QuasarPlayer.0.10.4.apk
+          cp app/build/outputs/apk/release/QuasarPlayer.0.10.5.apk dist/QuasarPlayer.0.10.5.apk
 
       - name: Remove Android signing keystore
         if: always()
@@ -265,8 +265,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version_tag }}
-          name: "Added downloaded song detection, genuienly I don't know why only NOW that it has this feature..."
-          body: "Added downloaded song detection, genuienly I don't know why only NOW that it has this feature..."
+          name: "Reinforced downloader to minimize failings"
+          body: "Reinforced downloader to minimize failings"
           files: release-artifacts/*
           draft: false
           generate_release_notes: false

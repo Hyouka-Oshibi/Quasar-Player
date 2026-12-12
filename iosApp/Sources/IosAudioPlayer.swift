@@ -24,6 +24,7 @@ final class IosAudioPlayer: ObservableObject {
     private var activeQueue: [Track] = []
     private var currentIndex: Int = -1
     var isForeground: Bool = true
+    var onPlaybackStateChanged: ((Bool) -> Void)? = nil
 
     init(settings: IosSettingsStore) {
         self.settings = settings
@@ -124,14 +125,17 @@ final class IosAudioPlayer: ObservableObject {
 
     func play() {
         guard player != nil else { return }
+        applyAudioSessionOptions()
         player?.play()
         isPlaying = true
+        onPlaybackStateChanged?(true)
         updateNowPlayingInfo()
     }
 
     func pause() {
         player?.pause()
         isPlaying = false
+        onPlaybackStateChanged?(false)
         updateNowPlayingInfo()
     }
 
@@ -260,8 +264,10 @@ final class IosAudioPlayer: ObservableObject {
             }
         }
 
+        applyAudioSessionOptions()
         newPlayer.play()
         isPlaying = true
+        onPlaybackStateChanged?(true)
         updateNowPlayingInfo()
     }
 

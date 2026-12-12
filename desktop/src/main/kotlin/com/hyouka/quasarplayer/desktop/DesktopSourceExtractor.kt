@@ -359,12 +359,21 @@ class DesktopSourceExtractor(
                 ytDlp.absolutePath,
                 "-f", "bestaudio/best",
                 "--no-playlist",
+                "--no-warnings",
+                "--force-ipv4",
+                "--socket-timeout", "15",
                 "--dump-single-json",
                 webpageUrl
             ).redirectErrorStream(false).start()
 
+            // Drain stderr concurrently to prevent pipe-buffer deadlocks before stdout finishes
+            var stderr = ""
+            val errThread = Thread {
+                stderr = runCatching { proc.errorStream.bufferedReader().use { it.readText() } }.getOrDefault("")
+            }.apply { isDaemon = true; start() }
+
             val stdout = proc.inputStream.bufferedReader().use { it.readText() }
-            val stderr = proc.errorStream.bufferedReader().use { it.readText() }
+            errThread.join(2000L)
             val finished = proc.waitFor(30, TimeUnit.SECONDS)
             if (!finished) {
                 proc.destroyForcibly()

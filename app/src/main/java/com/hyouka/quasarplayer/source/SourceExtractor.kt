@@ -488,9 +488,12 @@ class SourceExtractor(private val context: Context) {
     suspend fun getStreamInfo(result: SearchResult): StreamInfo? = withContext(Dispatchers.IO) {
         val request = YoutubeDLRequest(result.webpageUrl).apply {
             addOption("-f", "251/bestaudio/best")
+            addOption("--no-playlist")
+            addOption("--force-ipv4")
             addOption("--dump-json")
             addOption("--no-warnings")
-            addOption("--socket-timeout", "8")
+            addOption("--socket-timeout", "15")
+            addOption("--retries", "2")
         }
 
         try {

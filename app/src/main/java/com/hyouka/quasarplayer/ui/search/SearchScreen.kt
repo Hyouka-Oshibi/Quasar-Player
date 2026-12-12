@@ -357,7 +357,9 @@ fun SearchScreen(
                                 )
                                 Text(
                                     text = when (task.status) {
-                                        DownloadStatus.DOWNLOADING -> "${(task.progress * 100).toInt()}%"
+                                        DownloadStatus.DOWNLOADING -> task.statusText.ifBlank {
+                                            if (task.progress < 0f) "Resolving..." else "${(task.progress * 100).toInt()}%"
+                                        }
                                         DownloadStatus.COMPLETED -> "Done"
                                         DownloadStatus.FAILED -> "Failed"
                                     },
@@ -367,10 +369,16 @@ fun SearchScreen(
                             }
                             Spacer(modifier = Modifier.height(2.dp))
                             if (task.status == DownloadStatus.DOWNLOADING) {
-                                LinearProgressIndicator(
-                                    progress = { task.progress },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                if (task.progress < 0f) {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        progress = { task.progress.coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                             }
                         }
                     }

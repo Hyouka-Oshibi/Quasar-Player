@@ -9,7 +9,7 @@ enum IosUpdateChecker {
 
     static var currentAppVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.10.4"
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.10.5"
     }
 
     static func checkLatestRelease() async -> (IosAppReleaseInfo?, String) {

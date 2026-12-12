@@ -1,4 +1,6 @@
 import Foundation
+import AVFoundation
+import UIKit
 import QuasarIosUI
 import YTDLP
 
@@ -27,12 +29,119 @@ final class IosDownloader: ObservableObject {
     @Published var ytdlpVersion: String = "Loading..."
 
     private let library: IosLibraryStore
+    private let isMusicPlaying: () -> Bool
+    private let restoreAudioSession: () -> Void
+    private var backgroundJobCount: Int = 0
+    private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var silentKeepAlivePlayer: AVAudioPlayer? = nil
+    private var cancelledTaskIds: Set<String> = []
 
-    init(library: IosLibraryStore) {
+    init(
+        library: IosLibraryStore,
+        isMusicPlaying: @escaping () -> Bool = { false },
+        restoreAudioSession: @escaping () -> Void = {}
+    ) {
         self.library = library
+        self.isMusicPlaying = isMusicPlaying
+        self.restoreAudioSession = restoreAudioSession
         Self.configureCustomPackagesIfInstalled()
         Task { await refreshVersion() }
     }
+
+    func handleMusicPlaybackChanged(isPlaying: Bool) {
+        guard backgroundJobCount > 0 else { return }
+        if isPlaying {
+            // Music playback already keeps the app alive in the background with Lock Screen controls.
+            stopSilentKeepAlive(restoreSession: false)
+        } else {
+            // User paused music while downloads are still running; resume silent keep-alive.
+            startSilentKeepAliveIfNeeded()
+        }
+    }
+
+    private func beginBackgroundWork() {
+        backgroundJobCount += 1
+        if backgroundTaskId == .invalid {
+            backgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "QuasarDownload") { [weak self] in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if self.backgroundTaskId != .invalid {
+                        UIApplication.shared.endBackgroundTask(self.backgroundTaskId)
+                        self.backgroundTaskId = .invalid
+                    }
+                }
+            }
+        }
+        startSilentKeepAliveIfNeeded()
+    }
+
+    private func endBackgroundWork() {
+        backgroundJobCount = max(0, backgroundJobCount - 1)
+        if backgroundJobCount == 0 {
+            stopSilentKeepAlive(restoreSession: true)
+            if backgroundTaskId != .invalid {
+                UIApplication.shared.endBackgroundTask(backgroundTaskId)
+                backgroundTaskId = .invalid
+            }
+        }
+    }
+
+    private func startSilentKeepAliveIfNeeded() {
+        guard backgroundJobCount > 0, !isMusicPlaying() else { return }
+        if silentKeepAlivePlayer?.isPlaying == true { return }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            // Mix with other apps so background downloads never pause podcasts/videos/other music.
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            let player = try AVAudioPlayer(data: Self.silentWavData)
+            player.numberOfLoops = -1
+            player.volume = 0.0
+            player.prepareToPlay()
+            player.play()
+            silentKeepAlivePlayer = player
+        } catch {
+            print("Silent background keep-alive error: \(error)")
+        }
+    }
+
+    private func stopSilentKeepAlive(restoreSession: Bool) {
+        silentKeepAlivePlayer?.stop()
+        silentKeepAlivePlayer = nil
+        if restoreSession {
+            restoreAudioSession()
+        }
+    }
+
+    /// 1-second 8 kHz 16-bit mono silent PCM WAV generated in memory for background audio keep-alive.
+    private static let silentWavData: Data = {
+        let sampleRate: UInt32 = 8000
+        let channels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let dataSize: UInt32 = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let chunkSize: UInt32 = 36 + dataSize
+        let subchunk1Size: UInt32 = 16
+        let audioFormat: UInt16 = 1
+        let byteRate: UInt32 = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let blockAlign: UInt16 = channels * (bitsPerSample / 8)
+
+        var data = Data(capacity: 44 + Int(dataSize))
+        data.append("RIFF".data(using: .ascii)!)
+        withUnsafeBytes(of: chunkSize.littleEndian) { data.append(contentsOf: $0) }
+        data.append("WAVE".data(using: .ascii)!)
+        data.append("fmt ".data(using: .ascii)!)
+        withUnsafeBytes(of: subchunk1Size.littleEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: audioFormat.littleEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: channels.littleEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: sampleRate.littleEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: byteRate.littleEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: blockAlign.littleEndian) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: bitsPerSample.littleEndian) { data.append(contentsOf: $0) }
+        data.append("data".data(using: .ascii)!)
+        withUnsafeBytes(of: dataSize.littleEndian) { data.append(contentsOf: $0) }
+        data.append(Data(count: Int(dataSize)))
+        return data
+    }()
 
     private static var writablePackagesDir: URL {
         let fm = FileManager.default
@@ -230,9 +339,13 @@ final class IosDownloader: ObservableObject {
     }
 
     func download(result: SearchResult) async -> Track? {
+        beginBackgroundWork()
+        defer { endBackgroundWork() }
+
         let taskId = UUID().uuidString
-        let task = IosDownloadTask(id: taskId, title: result.title, progress: 0.02, status: "Starting...")
+        let task = IosDownloadTask(id: taskId, title: result.title, progress: -1.0, status: "Resolving...")
         activeDownloads.append(task)
+        defer { cancelledTaskIds.remove(taskId) }
 
         let musicDir = library.musicDirectory
         let safeTitle = result.title
@@ -244,74 +357,119 @@ final class IosDownloader: ObservableObject {
 
         let uploaderTrimmed = result.uploader?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let needsMetaFetch = uploaderTrimmed.isEmpty || uploaderTrimmed.caseInsensitiveCompare("Unknown Artist") == .orderedSame
-        let downloadResult: Result<(URL, String?, String?), Error> = await Task.detached(priority: .userInitiated) {
-            do {
-                let progressRegex = try? NSRegularExpression(pattern: #"(\d+(?:\.\d+)?)%"#)
-                var args: [String] = [
-                    "--newline",
-                    "--no-playlist",
-                    "--no-warnings",
-                    "-f", "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=aac]/bestaudio",
-                    "-o", template
-                ]
-                if needsMetaFetch {
-                    args.append(contentsOf: [
-                        "--no-simulate",
+
+        func runSingleAttempt() async -> Result<(URL, String?, String?), Error> {
+            await Task.detached(priority: .userInitiated) {
+                do {
+                    let progressRegex = try? NSRegularExpression(pattern: #"\[download\]\s+(\d+(?:\.\d+)?)%"#)
+                    var args: [String] = [
+                        "--newline",
                         "--progress",
-                        "--print", "before_dl:QUASAR_META:%(title)s|||%(artist,uploader,channel)s"
-                    ])
-                }
-                args.append(result.webpageUrl)
-
-                let out = try YTDLP.shared.run(args, id: taskId) { line, _ in
-                    if let regex = progressRegex,
-                       let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-                       let range = Range(match.range(at: 1), in: line),
-                       let pct = Double(line[range]) {
-                        let frac = min(0.95, max(0.02, pct / 100.0))
-                        Task { @MainActor [weak self] in
-                            self?.updateTask(id: taskId, progress: frac, status: "Downloading \(Int(pct))%")
-                        }
+                        "--no-playlist",
+                        "--no-warnings",
+                        "--force-ipv4",
+                        "--socket-timeout", "20",
+                        "--retries", "3",
+                        "--fragment-retries", "3",
+                        "--concurrent-fragments", "4",
+                        "-f", "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=aac]/bestaudio",
+                        "-o", template
+                    ]
+                    if needsMetaFetch {
+                        args.append(contentsOf: [
+                            "--no-simulate",
+                            "--print", "before_dl:QUASAR_META:%(title)s|||%(artist,uploader,channel)s"
+                        ])
                     }
-                }
-                guard out.code == 0 else {
-                    throw NSError(domain: "YTDLP", code: Int(out.code), userInfo: [
-                        NSLocalizedDescriptionKey: out.errorMessage ?? "Download failed (code \(out.code))"
-                    ])
-                }
+                    args.append(result.webpageUrl)
 
-                var fetchedTitle: String? = nil
-                var fetchedArtist: String? = nil
-                for line in out.stdout.components(separatedBy: .newlines) {
-                    if line.hasPrefix("QUASAR_META:") {
-                        let payload = String(line.dropFirst("QUASAR_META:".count))
-                        let parts = payload.components(separatedBy: "|||")
-                        if let t = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines),
-                           !t.isEmpty, t != "NA", t != "None" {
-                            fetchedTitle = t
-                        }
-                        if parts.count > 1 {
-                            let a = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !a.isEmpty, a != "NA", a != "None" {
-                                fetchedArtist = a
+                    var maxFrac: Double = -1.0
+                    let out = try YTDLP.shared.run(args, id: taskId) { line, _ in
+                        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let regex = progressRegex,
+                           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+                           let range = Range(match.range(at: 1), in: trimmed),
+                           let pct = Double(trimmed[range]) {
+                            let clampedPct = min(100.0, max(0.0, pct))
+                            let frac = (clampedPct / 100.0) * 0.94
+                            if frac >= maxFrac {
+                                maxFrac = frac
+                                Task { @MainActor [weak self] in
+                                    self?.updateTask(id: taskId, progress: frac, status: "\(Int(clampedPct))%")
+                                }
+                            }
+                        } else if trimmed.localizedCaseInsensitiveContains("Retrying") {
+                            let current = maxFrac
+                            Task { @MainActor [weak self] in
+                                self?.updateTask(id: taskId, progress: current, status: "Retrying...")
+                            }
+                        } else if trimmed.hasPrefix("[download] Destination:") && maxFrac < 0.0 {
+                            maxFrac = 0.0
+                            Task { @MainActor [weak self] in
+                                self?.updateTask(id: taskId, progress: 0.0, status: "0%")
                             }
                         }
                     }
-                }
+                    guard out.code == 0 else {
+                        throw NSError(domain: "YTDLP", code: Int(out.code), userInfo: [
+                            NSLocalizedDescriptionKey: out.errorMessage ?? "Download failed (code \(out.code))"
+                        ])
+                    }
 
-                let fm = FileManager.default
-                let files = (try? fm.contentsOfDirectory(at: musicDir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-                if let downloaded = files
-                    .filter({ $0.lastPathComponent.hasPrefix(baseName) && !$0.pathExtension.lowercased().hasSuffix("part") })
-                    .sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
-                    .first {
-                    return .success((downloaded, fetchedTitle, fetchedArtist))
+                    var fetchedTitle: String? = nil
+                    var fetchedArtist: String? = nil
+                    for line in out.stdout.components(separatedBy: .newlines) {
+                        if line.hasPrefix("QUASAR_META:") {
+                            let payload = String(line.dropFirst("QUASAR_META:".count))
+                            let parts = payload.components(separatedBy: "|||")
+                            if let t = parts.first?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !t.isEmpty, t != "NA", t != "None" {
+                                fetchedTitle = t
+                            }
+                            if parts.count > 1 {
+                                let a = parts[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !a.isEmpty, a != "NA", a != "None" {
+                                    fetchedArtist = a
+                                }
+                            }
+                        }
+                    }
+
+                    let fm = FileManager.default
+                    let files = (try? fm.contentsOfDirectory(at: musicDir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+                    if let downloaded = files
+                        .filter({ $0.lastPathComponent.hasPrefix(baseName) && !$0.pathExtension.lowercased().hasSuffix("part") })
+                        .sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
+                        .first {
+                        return .success((downloaded, fetchedTitle, fetchedArtist))
+                    }
+                    throw NSError(domain: "YTDLP", code: -1, userInfo: [NSLocalizedDescriptionKey: "Downloaded file not found"])
+                } catch {
+                    return .failure(error)
                 }
-                throw NSError(domain: "YTDLP", code: -1, userInfo: [NSLocalizedDescriptionKey: "Downloaded file not found"])
-            } catch {
-                return .failure(error)
+            }.value
+        }
+
+        var downloadResult = await runSingleAttempt()
+        if case .failure = downloadResult, !cancelledTaskIds.contains(taskId) {
+            // Remove partial files and automatically retry once after brief backoff
+            let fm = FileManager.default
+            if let files = try? fm.contentsOfDirectory(at: musicDir, includingPropertiesForKeys: nil) {
+                for f in files where f.lastPathComponent.hasPrefix(baseName) && f.pathExtension.lowercased().hasSuffix("part") {
+                    try? fm.removeItem(at: f)
+                }
             }
-        }.value
+            updateTask(id: taskId, progress: -1.0, status: "Retrying...")
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if !cancelledTaskIds.contains(taskId) {
+                downloadResult = await runSingleAttempt()
+            }
+        }
+
+        if cancelledTaskIds.contains(taskId) {
+            activeDownloads.removeAll { $0.id == taskId }
+            return nil
+        }
 
         switch downloadResult {
         case .success(let (fileURL, fetchedTitle, fetchedArtist)):
@@ -347,6 +505,7 @@ final class IosDownloader: ObservableObject {
     }
 
     func cancelDownload(id: String) {
+        cancelledTaskIds.insert(id)
         Task.detached {
             YTDLP.shared.cancel(id: id)
         }
@@ -354,6 +513,9 @@ final class IosDownloader: ObservableObject {
     }
 
     func importSharedPlaylist(_ shared: SharedPlaylist) async {
+        beginBackgroundWork()
+        defer { endBackgroundWork() }
+
         let plan = PlaylistShareCodec.shared.buildImportPlan(
             shared: shared,
             libraryTracks: library.tracks,
@@ -393,6 +555,12 @@ final class IosDownloader: ObservableObject {
                        ),
                        let downloaded = await download(result: picked) {
                         orderedTrackIds.append(downloaded.id)
+                        library.createPlaylist(
+                            name: shared.name,
+                            trackIds: orderedTrackIds,
+                            author: shared.author,
+                            note: shared.note
+                        )
                     } else {
                         failed.append((label, missing.item, "No matching YouTube track found"))
                     }
@@ -408,11 +576,20 @@ final class IosDownloader: ObservableObject {
                     )
                     if let downloaded = await download(result: res) {
                         orderedTrackIds.append(downloaded.id)
+                        library.createPlaylist(
+                            name: shared.name,
+                            trackIds: orderedTrackIds,
+                            author: shared.author,
+                            note: shared.note
+                        )
                     } else {
                         failed.append((label, missing.item, "Download failed"))
                     }
                 } else {
                     failed.append((label, missing.item, "Unsupported source"))
+                }
+                if index + 1 < slots.count {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
                 }
             }
             importState.completedCount = index + 1

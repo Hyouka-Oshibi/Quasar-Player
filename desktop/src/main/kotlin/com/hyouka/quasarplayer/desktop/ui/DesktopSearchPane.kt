@@ -348,10 +348,14 @@ fun DesktopSearchPane(
                                 )
                                 Text(task.status, style = MaterialTheme.typography.labelSmall)
                             }
-                            LinearProgressIndicator(
-                                progress = { task.progress },
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            if (task.progress < 0f) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            } else {
+                                LinearProgressIndicator(
+                                    progress = { task.progress.coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                     }
                 }

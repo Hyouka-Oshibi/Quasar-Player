@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +48,7 @@ class PlaylistImporter(
     fun cancelImport() {
         activeJob?.cancel()
         activeJob = null
+        downloader.clearBatchImportNotification()
         _progress.value = null
     }
 
@@ -199,123 +201,146 @@ class PlaylistImporter(
         val cleanName = lastCleanName
 
         activeJob = scope.launch {
-            saveCurrentOrderedPlaylist()
+            try {
+                saveCurrentOrderedPlaylist()
 
-            val imported = existingImported.toMutableList()
-            val failed = remainingFailedOutsideBatch.toMutableList()
-            var downloaded = 0
-            var attempted = 0
+                val imported = existingImported.toMutableList()
+                val failed = remainingFailedOutsideBatch.toMutableList()
+                var downloaded = 0
+                var attempted = 0
 
-            for ((index, item) in targets) {
-                attempted++
-                val label = describeItem(item)
+                for ((index, item) in targets) {
+                    attempted++
+                    val label = describeItem(item)
+                    val batchPct = if (targets.isNotEmpty()) ((attempted - 1) * 100 / targets.size).coerceIn(0, 99) else -1
+                    downloader.setBatchImportNotification(
+                        title = "Importing '$cleanName' ($attempted/${targets.size})",
+                        text = "Fetching: $label",
+                        progressPercent = batchPct
+                    )
 
-                _progress.value = PlaylistImportProgress(
+                    _progress.value = PlaylistImportProgress(
+                        playlistName = cleanName,
+                        downloadedCount = downloaded,
+                        totalToDownload = targets.size,
+                        failedCount = failed.size,
+                        matchedCount = matchedCount,
+                        currentLabel = "Fetching $attempted/${targets.size}: $label",
+                        isFinished = false,
+                        importedEntries = imported.sortedBy { it.slotIndex },
+                        failedEntries = failed.sortedBy { it.slotIndex },
+                        skippedLocalEntries = skippedLocal
+                    )
+
+                    val searchResult = try {
+                        when (item) {
+                            is SharedTrackItem.YouTube -> sourceExtractor.resolveYouTubeTrackById(item.videoId)
+                            is SharedTrackItem.SoundCloudId -> sourceExtractor.resolveSoundCloudTrackById(item.trackId)
+                            is SharedTrackItem.DirectUrl -> sourceExtractor.parseDirectUrl(item.url)
+                            is SharedTrackItem.SearchQuery -> sourceExtractor.resolveSearchQuery(item.title, item.artist, item.durationSec)
+                            is SharedTrackItem.LocalFallback -> null
+                        }
+                    } catch (_: Exception) {
+                        null
+                    }
+
+                    if (searchResult == null) {
+                        failed.add(
+                            FailedImportEntry(
+                                slotIndex = index,
+                                item = item,
+                                displayTitle = label,
+                                reason = "Could not resolve track info"
+                            )
+                        )
+                        continue
+                    }
+
+                    downloader.setBatchImportNotification(
+                        title = "Importing '$cleanName' ($attempted/${targets.size})",
+                        text = searchResult.title,
+                        progressPercent = batchPct
+                    )
+
+                    _progress.value = PlaylistImportProgress(
+                        playlistName = cleanName,
+                        downloadedCount = downloaded,
+                        totalToDownload = targets.size,
+                        failedCount = failed.size,
+                        matchedCount = matchedCount,
+                        currentLabel = "Downloading $attempted/${targets.size}: ${searchResult.title}",
+                        isFinished = false,
+                        importedEntries = imported.sortedBy { it.slotIndex },
+                        failedEntries = failed.sortedBy { it.slotIndex },
+                        skippedLocalEntries = skippedLocal
+                    )
+
+                    val downloadedTrack = try {
+                        downloader.downloadAndGetTrack(searchResult)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (downloadedTrack != null) {
+                        if (index in lastOrderedIds.indices) {
+                            lastOrderedIds[index] = downloadedTrack.id
+                        }
+                        imported.removeAll { it.slotIndex == index }
+                        imported.add(
+                            ImportedTrackEntry(
+                                slotIndex = index,
+                                trackId = downloadedTrack.id,
+                                title = downloadedTrack.title,
+                                artist = downloadedTrack.artist,
+                                wasAlreadyLocal = false
+                            )
+                        )
+                        downloaded++
+                        saveCurrentOrderedPlaylist()
+                    } else {
+                        failed.add(
+                            FailedImportEntry(
+                                slotIndex = index,
+                                item = item,
+                                displayTitle = searchResult.title,
+                                reason = "Download failed"
+                            )
+                        )
+                    }
+
+                    // Gentle pacing between tracks to avoid burst rate-limiting on large playlists
+                    if (attempted < targets.size) {
+                        delay(300L)
+                    }
+                }
+
+                val sortedImported = imported.sortedBy { it.slotIndex }
+                val sortedFailed = failed.sortedBy { it.slotIndex }
+                val summary = buildString {
+                    append("${sortedImported.size} ready")
+                    if (sortedFailed.isNotEmpty()) append(", ${sortedFailed.size} failed")
+                    if (skippedLocal.isNotEmpty()) append(", ${skippedLocal.size} local-only")
+                    append(" • Tap for details")
+                }
+
+                val finalProgress = PlaylistImportProgress(
                     playlistName = cleanName,
                     downloadedCount = downloaded,
                     totalToDownload = targets.size,
-                    failedCount = failed.size,
+                    failedCount = sortedFailed.size,
                     matchedCount = matchedCount,
-                    currentLabel = "Fetching $attempted/${targets.size}: $label",
-                    isFinished = false,
-                    importedEntries = imported.sortedBy { it.slotIndex },
-                    failedEntries = failed.sortedBy { it.slotIndex },
+                    currentLabel = summary,
+                    isFinished = true,
+                    importedEntries = sortedImported,
+                    failedEntries = sortedFailed,
                     skippedLocalEntries = skippedLocal
                 )
-
-                val searchResult = try {
-                    when (item) {
-                        is SharedTrackItem.YouTube -> sourceExtractor.resolveYouTubeTrackById(item.videoId)
-                        is SharedTrackItem.SoundCloudId -> sourceExtractor.resolveSoundCloudTrackById(item.trackId)
-                        is SharedTrackItem.DirectUrl -> sourceExtractor.parseDirectUrl(item.url)
-                        is SharedTrackItem.SearchQuery -> sourceExtractor.resolveSearchQuery(item.title, item.artist, item.durationSec)
-                        is SharedTrackItem.LocalFallback -> null
-                    }
-                } catch (_: Exception) {
-                    null
-                }
-
-                if (searchResult == null) {
-                    failed.add(
-                        FailedImportEntry(
-                            slotIndex = index,
-                            item = item,
-                            displayTitle = label,
-                            reason = "Could not resolve track info"
-                        )
-                    )
-                    continue
-                }
-
-                _progress.value = PlaylistImportProgress(
-                    playlistName = cleanName,
-                    downloadedCount = downloaded,
-                    totalToDownload = targets.size,
-                    failedCount = failed.size,
-                    matchedCount = matchedCount,
-                    currentLabel = "Downloading $attempted/${targets.size}: ${searchResult.title}",
-                    isFinished = false,
-                    importedEntries = imported.sortedBy { it.slotIndex },
-                    failedEntries = failed.sortedBy { it.slotIndex },
-                    skippedLocalEntries = skippedLocal
-                )
-
-                val downloadedTrack = try {
-                    downloader.downloadAndGetTrack(searchResult)
-                } catch (_: Exception) {
-                    null
-                }
-                if (downloadedTrack != null) {
-                    if (index in lastOrderedIds.indices) {
-                        lastOrderedIds[index] = downloadedTrack.id
-                    }
-                    imported.removeAll { it.slotIndex == index }
-                    imported.add(
-                        ImportedTrackEntry(
-                            slotIndex = index,
-                            trackId = downloadedTrack.id,
-                            title = downloadedTrack.title,
-                            artist = downloadedTrack.artist,
-                            wasAlreadyLocal = false
-                        )
-                    )
-                    downloaded++
-                    saveCurrentOrderedPlaylist()
-                } else {
-                    failed.add(
-                        FailedImportEntry(
-                            slotIndex = index,
-                            item = item,
-                            displayTitle = searchResult.title,
-                            reason = "Download failed"
-                        )
-                    )
-                }
+                _progress.value = finalProgress
+                onComplete?.invoke(finalProgress)
+            } finally {
+                downloader.clearBatchImportNotification()
             }
-
-            val sortedImported = imported.sortedBy { it.slotIndex }
-            val sortedFailed = failed.sortedBy { it.slotIndex }
-            val summary = buildString {
-                append("${sortedImported.size} ready")
-                if (sortedFailed.isNotEmpty()) append(", ${sortedFailed.size} failed")
-                if (skippedLocal.isNotEmpty()) append(", ${skippedLocal.size} local-only")
-                append(" • Tap for details")
-            }
-
-            val finalProgress = PlaylistImportProgress(
-                playlistName = cleanName,
-                downloadedCount = downloaded,
-                totalToDownload = targets.size,
-                failedCount = sortedFailed.size,
-                matchedCount = matchedCount,
-                currentLabel = summary,
-                isFinished = true,
-                importedEntries = sortedImported,
-                failedEntries = sortedFailed,
-                skippedLocalEntries = skippedLocal
-            )
-            _progress.value = finalProgress
-            onComplete?.invoke(finalProgress)
         }
     }
 

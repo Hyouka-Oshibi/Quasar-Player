@@ -66,7 +66,14 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
         let s = IosSettingsStore()
         let l = IosLibraryStore(settings: s)
         let p = IosAudioPlayer(settings: s)
-        let d = IosDownloader(library: l)
+        let d = IosDownloader(
+            library: l,
+            isMusicPlaying: { [weak p] in p?.isPlaying ?? false },
+            restoreAudioSession: { [weak p] in p?.applyAudioSessionOptions() }
+        )
+        p.onPlaybackStateChanged = { [weak d] playing in
+            d?.handleMusicPlaybackChanged(isPlaying: playing)
+        }
         let sy = IosSyncController(settings: s, player: p, library: l)
         self.settings = s
         self.library = l
