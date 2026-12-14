@@ -11,7 +11,7 @@ class YtDlpProgressParserTest {
 
     @Test
     fun parsesStandardAndEtaUnknownAndIntegerDownloadLines() {
-        val resolving = YtDlpProgressParser.parse("[youtube] dQw4w9WgXcQ: Downloading webpage", currentProgress = -1f)
+        val resolving = YtDlpProgressParser.parse("[youtube] testVideo01: Downloading webpage", currentProgress = -1f)
         assertNotNull(resolving)
         assertEquals(-1f, resolving.progress)
         assertEquals("Resolving...", resolving.statusText)

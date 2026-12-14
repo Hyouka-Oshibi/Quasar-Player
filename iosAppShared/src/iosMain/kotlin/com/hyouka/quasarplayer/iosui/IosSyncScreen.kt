@@ -299,13 +299,32 @@ fun IosSyncScreen(
                     HorizontalDivider()
                 }
                 Text("Songs (${lib.tracks.size})", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                val alreadyInLibraryCodes = remember(lib, state.tracks) {
+                    PlaylistShareCodec.findAlreadyDownloadedShareCodes(
+                        shareCodes = lib.tracks.map { it.shareCode },
+                        libraryTracks = state.tracks
+                    )
+                }
                 lib.tracks.forEach { tr ->
+                    val alreadyLocal = tr.shareCode in alreadyInLibraryCodes
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(tr.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(tr.artist ?: "Unknown Artist", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                         }
-                        if (tr.isDownloadable) {
+                        if (alreadyLocal) {
+                            AssistChip(
+                                onClick = {},
+                                label = { Text("In Library") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            )
+                        } else if (tr.isDownloadable && state.downloaderEnabled) {
                             FilledTonalButton(onClick = {
                                 PlaylistShareCodec.decodeTrack(tr.shareCode)?.let { actions.importSingleSharedTrack(it) }
                             }) { Text("Get") }

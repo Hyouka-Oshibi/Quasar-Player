@@ -59,6 +59,9 @@ fun main() = application {
     val sourceExtractor = remember { DesktopSourceExtractor(toolManager) }
     val downloader = remember { DesktopDownloader(libraryRepository, toolManager) }
     val audioPlayer = remember { DesktopAudioPlayer(settingsRepository, toolManager) }
+    LaunchedEffect(toolManager, audioPlayer) {
+        toolManager.onPrepareFfmpegReplacement = { audioPlayer.releaseFfmpegForUpdate() }
+    }
     val syncEngine = remember {
         val platform = toolManager.os.name
         val initialId = settingsRepository.getOrCreateSyncIdentity(platform)
@@ -249,6 +252,7 @@ private fun QuasarDesktopApp(
     val scope = rememberCoroutineScope()
     val settingsData by settingsRepository.data.collectAsState()
     val playerState by audioPlayer.state.collectAsState()
+    val toolStatus by toolManager.status.collectAsState()
     val incomingInvites by syncEngine.incomingInvites.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -388,18 +392,25 @@ private fun QuasarDesktopApp(
             val isTwoPane = maxWidth >= 840.dp
             val useRail = maxWidth >= 600.dp
 
-            // When expanding into 2-pane, keep left pane on Library instead of duplicated Playing tab
-            LaunchedEffect(isTwoPane) {
+            val downloaderEnabled = toolStatus.hasYtDlp
+
+            // When expanding into 2-pane or disabling yt-dlp, keep left pane on Library
+            LaunchedEffect(isTwoPane, downloaderEnabled) {
                 if (isTwoPane && selectedTab == DesktopTab.PLAYING) {
+                    selectedTab = DesktopTab.LIBRARY
+                }
+                if (!downloaderEnabled && selectedTab == DesktopTab.SEARCH) {
                     selectedTab = DesktopTab.LIBRARY
                 }
             }
 
-            val navItems = remember(isTwoPane) {
-                if (isTwoPane) {
-                    listOf(DesktopTab.LIBRARY, DesktopTab.SEARCH, DesktopTab.SYNC, DesktopTab.SETTINGS)
-                } else {
-                    listOf(DesktopTab.LIBRARY, DesktopTab.SEARCH, DesktopTab.PLAYING, DesktopTab.SYNC, DesktopTab.SETTINGS)
+            val navItems = remember(isTwoPane, downloaderEnabled) {
+                buildList {
+                    add(DesktopTab.LIBRARY)
+                    if (downloaderEnabled) add(DesktopTab.SEARCH)
+                    if (!isTwoPane) add(DesktopTab.PLAYING)
+                    add(DesktopTab.SYNC)
+                    add(DesktopTab.SETTINGS)
                 }
             }
 
@@ -442,12 +453,12 @@ private fun QuasarDesktopApp(
                     onInstallToolsClick = {
                         selectedTab = DesktopTab.SETTINGS
                         scope.launch {
-                            val res = toolManager.installAllMissing()
+                            val res = toolManager.installFfmpeg()
                             if (res.isSuccess) {
-                                showMessage("Tools installed & ready!")
+                                showMessage("ffmpeg installed & ready for local playback!")
                                 rescanLibrary()
                             } else {
-                                showMessage("Install failed: ${res.exceptionOrNull()?.message}")
+                                showMessage("ffmpeg install failed: ${res.exceptionOrNull()?.message}")
                             }
                         }
                     },

@@ -404,6 +404,41 @@ class DesktopAudioPlayer(
         stopInternal()
     }
 
+    /**
+     * Stops any active playback or preview ffmpeg process so the ffmpeg binary can be
+     * replaced safely (especially on Windows where running executables are file-locked).
+     * Preserves the current queue, track, and timestamp so pressing Play resumes cleanly.
+     * Returns true if an active ffmpeg process was stopped.
+     */
+    fun releaseFfmpegForUpdate(): Boolean {
+        val mainProc = currentProcess
+        val prevProc = previewProcess
+        val mainThread = currentThread
+        val prevThread = previewThread
+        val wasActive = (mainProc?.isAlive == true) ||
+            (prevProc?.isAlive == true) ||
+            _state.value.isPlaying ||
+            _state.value.previewPlayingUrl != null
+
+        if (!wasActive) return false
+
+        syncPositionNow()
+        val savedPos = lastKnownPositionMs
+        stopPreview()
+        stopInternal()
+        _state.value = _state.value.copy(
+            isPlaying = false,
+            currentPositionMs = savedPos
+        )
+
+        // Wait for child ffmpeg processes to fully exit so OS file locks are released
+        try { mainProc?.waitFor(2, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) {}
+        try { prevProc?.waitFor(2, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) {}
+        try { mainThread?.join(1500L) } catch (_: Exception) {}
+        try { prevThread?.join(1500L) } catch (_: Exception) {}
+        return true
+    }
+
     private fun stopInternal() {
         playbackGeneration.incrementAndGet()
         isPaused.set(false)

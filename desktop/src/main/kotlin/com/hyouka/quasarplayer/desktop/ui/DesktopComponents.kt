@@ -833,7 +833,7 @@ fun DesktopImportPlaylistDialog(
                             externalError = null
                         }
                     },
-                    label = { Text("Paste QPL code or YouTube / SoundCloud / Spotify playlist URL") },
+                    label = { Text("Paste QPL share code or playlist link") },
                     maxLines = 4,
                     shape = QuasarShapes.Control,
                     trailingIcon = {
@@ -883,7 +883,7 @@ fun DesktopImportPlaylistDialog(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Text(
-                            "Fetching ${externalLink?.platform?.name?.lowercase()?.replaceFirstChar { it.uppercase() } ?: ""} playlist...",
+                            "Fetching playlist...",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -930,7 +930,7 @@ fun DesktopImportPlaylistDialog(
                     )
                 } else if (rawInput.isNotBlank()) {
                     Text(
-                        "No valid Quasar code (QPL1 / QPL2) or YouTube / SoundCloud / Spotify playlist URL found.",
+                        "No valid Quasar share code (QPL1 / QPL2) or playlist link found.",
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall
                     )

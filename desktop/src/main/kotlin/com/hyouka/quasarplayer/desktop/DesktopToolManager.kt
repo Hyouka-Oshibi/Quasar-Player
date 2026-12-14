@@ -9,6 +9,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
@@ -16,9 +18,17 @@ enum class DesktopOs {
     WINDOWS, MACOS, LINUX
 }
 
+data class ToolUpdateOutcome(
+    val binary: File,
+    val updated: Boolean,
+    val version: String?,
+    val stoppedPlayback: Boolean = false
+)
+
 data class ToolStatus(
     val ytDlpPath: String? = null,
     val ytDlpVersion: String? = null,
+    val isYtDlpManaged: Boolean = false,
     val ffmpegPath: String? = null,
     val ffprobePath: String? = null,
     val ffmpegVersion: String? = null,
@@ -45,6 +55,14 @@ class DesktopToolManager(
 
     private val _status = MutableStateFlow(ToolStatus())
     val status: StateFlow<ToolStatus> = _status.asStateFlow()
+
+    /**
+     * Optional hook invoked right before replacing the ffmpeg/ffprobe binaries so
+     * active playback/preview processes can be stopped cleanly (preventing Windows file-lock errors).
+     * Returns true if playback/preview was stopped.
+     */
+    @Volatile
+    var onPrepareFfmpegReplacement: (() -> Boolean)? = null
 
     val os: DesktopOs by lazy {
         val name = System.getProperty("os.name").orEmpty().lowercase()
@@ -91,16 +109,15 @@ class DesktopToolManager(
         val ffprobe = findFfprobe()
 
         val ytVer = ytDlp?.let { readFirstLine(it.absolutePath, "--version") }
-        val ffVer = ffmpeg?.let {
-            readFirstLine(it.absolutePath, "-version")
-                ?.removePrefix("ffmpeg version ")
-                ?.substringBefore(" Copyright")
-                ?.trim()
-        }
+        val ffVer = ffmpeg?.let { readFfmpegVersion(it) }
+
+        val managedYtDlp = File(binDir, exeName("yt-dlp"))
+        val isManaged = managedYtDlp.exists() && managedYtDlp.length() > 0L
 
         val next = _status.value.copy(
             ytDlpPath = ytDlp?.absolutePath,
             ytDlpVersion = ytVer,
+            isYtDlpManaged = isManaged,
             ffmpegPath = ffmpeg?.absolutePath,
             ffprobePath = ffprobe?.absolutePath,
             ffmpegVersion = ffVer
@@ -109,7 +126,61 @@ class DesktopToolManager(
         next
     }
 
-    suspend fun installOrUpdateYtDlp(): Result<File> = withContext(Dispatchers.IO) {
+    /**
+     * Removes the Quasar-managed yt-dlp binary so Desktop returns to bare local-player mode.
+     * Returns true if yt-dlp is no longer available afterward (false if a system PATH yt-dlp still exists).
+     */
+    suspend fun removeYtDlp(): Result<Boolean> = withContext(Dispatchers.IO) {
+        try {
+            val managed = File(binDir, exeName("yt-dlp"))
+            if (managed.exists() && !managed.delete()) {
+                return@withContext Result.failure(IllegalStateException("Could not delete yt-dlp (may be in use)"))
+            }
+            val refreshed = refreshStatus()
+            _status.value = _status.value.copy(
+                installMessage = if (refreshed.hasYtDlp) {
+                    "Removed managed yt-dlp (system PATH yt-dlp still detected)"
+                } else {
+                    "yt-dlp removed — bare player mode active"
+                },
+                installProgress = null
+            )
+            Result.success(!refreshed.hasYtDlp)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun installOrUpdateYtDlp(forceDownload: Boolean = false): Result<ToolUpdateOutcome> = withContext(Dispatchers.IO) {
+        val existing = findYtDlp()
+        if (existing != null && !forceDownload) {
+            _status.value = _status.value.copy(
+                isInstalling = true,
+                installMessage = "Checking for yt-dlp updates...",
+                installProgress = null
+            )
+            val localVer = readFirstLine(existing.absolutePath, "--version")
+            val remoteVer = fetchLatestYtDlpVersion()
+            if (remoteVer == null) {
+                _status.value = _status.value.copy(
+                    isInstalling = false,
+                    installMessage = "Could not check yt-dlp version",
+                    installProgress = null
+                )
+                return@withContext Result.failure(IllegalStateException("Could not check latest yt-dlp version. Check your connection."))
+            }
+            if (!isRemoteVersionNewer(localVer, remoteVer)) {
+                refreshStatus()
+                val displayVer = localVer ?: remoteVer
+                _status.value = _status.value.copy(
+                    isInstalling = false,
+                    installMessage = "yt-dlp is already up to date ($displayVer)",
+                    installProgress = null
+                )
+                return@withContext Result.success(ToolUpdateOutcome(existing, updated = false, version = displayVer))
+            }
+        }
+
         _status.value = _status.value.copy(
             isInstalling = true,
             installMessage = "Downloading yt-dlp...",
@@ -141,13 +212,13 @@ class DesktopToolManager(
                 temp.delete()
             }
             target.setExecutable(true)
-            refreshStatus()
+            val refreshed = refreshStatus()
             _status.value = _status.value.copy(
                 isInstalling = false,
                 installMessage = "yt-dlp ready",
                 installProgress = null
             )
-            Result.success(target)
+            Result.success(ToolUpdateOutcome(target, updated = true, version = refreshed.ytDlpVersion))
         } catch (e: Exception) {
             _status.value = _status.value.copy(
                 isInstalling = false,
@@ -158,12 +229,70 @@ class DesktopToolManager(
         }
     }
 
-    suspend fun installFfmpeg(): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun installFfmpeg(forceDownload: Boolean = false): Result<ToolUpdateOutcome> = withContext(Dispatchers.IO) {
+        val existing = findFfmpeg()
+        if (existing != null && !forceDownload) {
+            _status.value = _status.value.copy(
+                isInstalling = true,
+                installMessage = "Checking for ffmpeg updates...",
+                installProgress = null
+            )
+            val localVer = readFfmpegVersion(existing)
+            when (os) {
+                DesktopOs.WINDOWS, DesktopOs.MACOS -> {
+                    val remoteVer = if (os == DesktopOs.WINDOWS) {
+                        fetchLatestWindowsFfmpegVersion()
+                    } else {
+                        fetchLatestMacFfmpegVersion()
+                    }
+                    if (remoteVer == null) {
+                        _status.value = _status.value.copy(
+                            isInstalling = false,
+                            installMessage = "Could not check ffmpeg version",
+                            installProgress = null
+                        )
+                        return@withContext Result.failure(IllegalStateException("Could not check latest ffmpeg version. Check your connection."))
+                    }
+                    if (!isRemoteVersionNewer(localVer, remoteVer)) {
+                        refreshStatus()
+                        val displayVer = extractDottedVersion(localVer) ?: localVer ?: remoteVer
+                        _status.value = _status.value.copy(
+                            isInstalling = false,
+                            installMessage = "ffmpeg is already up to date ($displayVer)",
+                            installProgress = null
+                        )
+                        return@withContext Result.success(ToolUpdateOutcome(existing, updated = false, version = displayVer))
+                    }
+                }
+                DesktopOs.LINUX -> {
+                    val remoteLastMod = fetchRemoteLastModifiedMs(linuxFfmpegUrl())
+                    if (remoteLastMod == null) {
+                        _status.value = _status.value.copy(
+                            isInstalling = false,
+                            installMessage = "Could not check ffmpeg version",
+                            installProgress = null
+                        )
+                        return@withContext Result.failure(IllegalStateException("Could not check latest ffmpeg build. Check your connection."))
+                    }
+                    if (remoteLastMod <= existing.lastModified() + 60_000L) {
+                        refreshStatus()
+                        _status.value = _status.value.copy(
+                            isInstalling = false,
+                            installMessage = "ffmpeg is already up to date",
+                            installProgress = null
+                        )
+                        return@withContext Result.success(ToolUpdateOutcome(existing, updated = false, version = localVer))
+                    }
+                }
+            }
+        }
+
         _status.value = _status.value.copy(
             isInstalling = true,
             installMessage = "Downloading ffmpeg...",
             installProgress = 0f
         )
+        var stoppedPlayback = false
         try {
             binDir.mkdirs()
             when (os) {
@@ -191,6 +320,7 @@ class DesktopToolManager(
                     }
                     if (!downloaded) throw lastErr ?: IllegalStateException("Could not download ffmpeg")
 
+                    stoppedPlayback = prepareForFfmpegReplacement()
                     _status.value = _status.value.copy(
                         installMessage = "Extracting ffmpeg & ffprobe...",
                         installProgress = null
@@ -206,8 +336,6 @@ class DesktopToolManager(
                             installProgress = p * 0.6f
                         )
                     }
-                    extractBinariesFromZip(ffZip, setOf("ffmpeg"))
-                    ffZip.delete()
 
                     val fpZip = File(binDir, "ffprobe-mac.zip")
                     downloadFile("https://evermeet.cx/ffmpeg/getrelease/ffprobe/zip", fpZip) { p ->
@@ -216,16 +344,19 @@ class DesktopToolManager(
                             installProgress = 0.6f + p * 0.4f
                         )
                     }
+
+                    stoppedPlayback = prepareForFfmpegReplacement()
+                    _status.value = _status.value.copy(
+                        installMessage = "Extracting ffmpeg & ffprobe...",
+                        installProgress = null
+                    )
+                    extractBinariesFromZip(ffZip, setOf("ffmpeg"))
+                    ffZip.delete()
                     extractBinariesFromZip(fpZip, setOf("ffprobe"))
                     fpZip.delete()
                 }
                 DesktopOs.LINUX -> {
-                    val arch = System.getProperty("os.arch").orEmpty().lowercase()
-                    val url = if (arch.contains("aarch64") || arch.contains("arm64")) {
-                        "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz"
-                    } else {
-                        "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
-                    }
+                    val url = linuxFfmpegUrl()
                     val tarFile = File(binDir, "ffmpeg-linux.tar.xz")
                     downloadFile(url, tarFile) { p ->
                         _status.value = _status.value.copy(
@@ -233,6 +364,7 @@ class DesktopToolManager(
                             installProgress = p
                         )
                     }
+                    stoppedPlayback = prepareForFfmpegReplacement()
                     _status.value = _status.value.copy(
                         installMessage = "Extracting ffmpeg & ffprobe...",
                         installProgress = null
@@ -244,9 +376,9 @@ class DesktopToolManager(
                     proc.waitFor(120, TimeUnit.SECONDS)
                     extractDir.walkTopDown().forEach { f ->
                         if (f.isFile && (f.name == "ffmpeg" || f.name == "ffprobe")) {
-                            val dst = File(binDir, f.name)
-                            f.copyTo(dst, overwrite = true)
-                            dst.setExecutable(true)
+                            val staged = File(binDir, "${f.name}.new")
+                            f.copyTo(staged, overwrite = true)
+                            replaceBinarySafely(staged, File(binDir, f.name))
                         }
                     }
                     extractDir.deleteRecursively()
@@ -255,13 +387,20 @@ class DesktopToolManager(
             }
 
             val ff = findFfmpeg() ?: throw IllegalStateException("ffmpeg binary not found after extraction")
-            refreshStatus()
+            val refreshed = refreshStatus()
             _status.value = _status.value.copy(
                 isInstalling = false,
                 installMessage = "ffmpeg ready",
                 installProgress = null
             )
-            Result.success(ff)
+            Result.success(
+                ToolUpdateOutcome(
+                    binary = ff,
+                    updated = true,
+                    version = refreshed.ffmpegVersion,
+                    stoppedPlayback = stoppedPlayback
+                )
+            )
         } catch (e: Exception) {
             _status.value = _status.value.copy(
                 isInstalling = false,
@@ -269,6 +408,157 @@ class DesktopToolManager(
                 installProgress = null
             )
             Result.failure(e)
+        }
+    }
+
+    private fun linuxFfmpegUrl(): String {
+        val arch = System.getProperty("os.arch").orEmpty().lowercase()
+        return if (arch.contains("aarch64") || arch.contains("arm64")) {
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz"
+        } else {
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
+        }
+    }
+
+    private fun readFfmpegVersion(ffmpeg: File): String? {
+        return readFirstLine(ffmpeg.absolutePath, "-version")
+            ?.removePrefix("ffmpeg version ")
+            ?.substringBefore(" Copyright")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun fetchLatestYtDlpVersion(): String? {
+        val url = "https://github.com/yt-dlp/yt-dlp/releases/latest"
+        for (method in listOf("HEAD", "GET")) {
+            try {
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "QuasarPlayer-Desktop")
+                val req = if (method == "HEAD") reqBuilder.head().build() else reqBuilder.get().build()
+                client.newCall(req).execute().use { resp ->
+                    val finalUrl = resp.request.url.toString()
+                    val tag = finalUrl.substringAfter("/releases/tag/", missingDelimiterValue = "")
+                        .substringBefore('?')
+                        .substringBefore('#')
+                        .trim()
+                    if (tag.isNotEmpty()) return tag
+                }
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private fun fetchLatestWindowsFfmpegVersion(): String? {
+        // 1. Lightweight official plain-text release version endpoint from gyan.dev (~5 bytes)
+        try {
+            val req = Request.Builder()
+                .url("https://www.gyan.dev/ffmpeg/builds/release-version")
+                .header("User-Agent", "QuasarPlayer-Desktop")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val text = resp.body?.string()?.trim()
+                    val ver = extractDottedVersion(text)
+                    if (ver != null) return ver
+                }
+            }
+        } catch (_: Exception) {}
+
+        // 2. Fallback: follow HEAD redirect of the essentials zip URL (contains ffmpeg-<ver>-essentials_build.zip)
+        return fetchVersionFromRedirectUrl("https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip")
+    }
+
+    private fun fetchLatestMacFfmpegVersion(): String? {
+        // 1. Lightweight JSON info endpoint from evermeet.cx
+        try {
+            val req = Request.Builder()
+                .url("https://evermeet.cx/ffmpeg/info/ffmpeg/release")
+                .header("User-Agent", "QuasarPlayer-Desktop")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string().orEmpty()
+                    val match = Regex(""""version"\s*:\s*"([^"]+)"""").find(body)
+                    val ver = extractDottedVersion(match?.groupValues?.get(1))
+                    if (ver != null) return ver
+                }
+            }
+        } catch (_: Exception) {}
+
+        // 2. Fallback: follow HEAD redirect of the zip URL
+        return fetchVersionFromRedirectUrl("https://evermeet.cx/ffmpeg/getrelease/zip")
+    }
+
+    private fun fetchVersionFromRedirectUrl(url: String): String? {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .head()
+                .header("User-Agent", "QuasarPlayer-Desktop")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val finalUrl = resp.request.url.toString()
+                Regex("""ffmpeg[-_](\d+(?:\.\d+)+)""", RegexOption.IGNORE_CASE)
+                    .find(finalUrl)
+                    ?.groupValues?.get(1)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchRemoteLastModifiedMs(url: String): Long? {
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .head()
+                .header("User-Agent", "QuasarPlayer-Desktop")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val header = resp.header("Last-Modified") ?: return null
+                ZonedDateTime.parse(header, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    companion object {
+        private val dottedVersionRegex = Regex("""(?:^|[vVnN])(\d+(?:\.\d+)+)""")
+
+        fun extractDottedVersion(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val trimmed = raw.trim()
+            return dottedVersionRegex.find(trimmed)?.groupValues?.get(1)
+        }
+
+        /**
+         * Returns true when [remote] represents a strictly newer version than [local].
+         * Handles ffmpeg strings like `9.1-essentials_build-www.gyan.dev` vs `9.1` and
+         * yt-dlp date versions like `2026.12.06` vs `2026.12.12`.
+         */
+        fun isRemoteVersionNewer(local: String?, remote: String?): Boolean {
+            val remoteParts = extractDottedVersion(remote)
+                ?.split('.')
+                ?.mapNotNull { it.toIntOrNull() }
+                .orEmpty()
+            if (remoteParts.isEmpty()) return false
+
+            val localParts = extractDottedVersion(local)
+                ?.split('.')
+                ?.mapNotNull { it.toIntOrNull() }
+                .orEmpty()
+            if (localParts.isEmpty()) return true
+
+            val maxLen = maxOf(localParts.size, remoteParts.size)
+            for (i in 0 until maxLen) {
+                val l = localParts.getOrElse(i) { 0 }
+                val r = remoteParts.getOrElse(i) { 0 }
+                if (r != l) return r > l
+            }
+            return false
         }
     }
 
@@ -285,6 +575,22 @@ class DesktopToolManager(
         return Result.success(Unit)
     }
 
+    private fun prepareForFfmpegReplacement(): Boolean {
+        val stopped = try {
+            onPrepareFfmpegReplacement?.invoke() == true
+        } catch (_: Exception) {
+            false
+        }
+        if (stopped) {
+            _status.value = _status.value.copy(
+                installMessage = "Paused playback to update ffmpeg...",
+                installProgress = null
+            )
+            try { Thread.sleep(150L) } catch (_: InterruptedException) {}
+        }
+        return stopped
+    }
+
     private fun extractBinariesFromZip(zipFile: File, wantedNames: Set<String>) {
         ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
             var entry = zis.nextEntry
@@ -293,16 +599,52 @@ class DesktopToolManager(
                     val fileName = File(entry.name).name
                     if (wantedNames.any { it.equals(fileName, ignoreCase = true) }) {
                         val outFile = File(binDir, fileName)
-                        FileOutputStream(outFile).use { fos ->
+                        val stagedFile = File(binDir, "$fileName.new")
+                        FileOutputStream(stagedFile).use { fos ->
                             zis.copyTo(fos)
                         }
-                        outFile.setExecutable(true)
+                        replaceBinarySafely(stagedFile, outFile)
                     }
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry
             }
         }
+    }
+
+    private fun replaceBinarySafely(stagedFile: File, targetFile: File) {
+        val backupFile = File(targetFile.parentFile, "${targetFile.name}.old")
+        if (backupFile.exists()) backupFile.delete()
+
+        var lastError: Exception? = null
+        for (attempt in 1..6) {
+            try {
+                if (targetFile.exists()) {
+                    if (!targetFile.delete()) {
+                        // On Windows, renaming an executable out of the way can succeed even if delete is delayed.
+                        if (backupFile.exists()) backupFile.delete()
+                        targetFile.renameTo(backupFile)
+                    }
+                }
+                if (stagedFile.renameTo(targetFile)) {
+                    targetFile.setExecutable(true)
+                    if (backupFile.exists()) backupFile.delete()
+                    return
+                }
+                stagedFile.copyTo(targetFile, overwrite = true)
+                stagedFile.delete()
+                targetFile.setExecutable(true)
+                if (backupFile.exists()) backupFile.delete()
+                return
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt < 6) {
+                    try { Thread.sleep(150L) } catch (_: InterruptedException) {}
+                }
+            }
+        }
+        stagedFile.delete()
+        throw lastError ?: IllegalStateException("Could not replace ${targetFile.name} (file may be in use)")
     }
 
     private fun downloadFile(url: String, dest: File, onProgress: (Float) -> Unit) {

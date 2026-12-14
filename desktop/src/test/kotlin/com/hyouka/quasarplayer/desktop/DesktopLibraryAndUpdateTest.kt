@@ -14,8 +14,8 @@ class DesktopLibraryAndUpdateTest {
 
     @Test
     fun stableTrackIdIsDeterministicAndCaseInsensitive() {
-        val id1 = DesktopLibraryRepository.generateStableIdFromName("Song Title [dQw4w9WgXcQ].opus")
-        val id2 = DesktopLibraryRepository.generateStableIdFromName("  song title [dqw4w9wgxcq].opus ")
+        val id1 = DesktopLibraryRepository.generateStableIdFromName("Song Title [testVideo01].opus")
+        val id2 = DesktopLibraryRepository.generateStableIdFromName("  song title [testvideo01].opus ")
         assertEquals(12, id1.length)
         assertEquals(id1, id2)
     }
@@ -82,5 +82,39 @@ class DesktopLibraryAndUpdateTest {
             "QuasarPlayer-v0.10.0-linux-x64.deb",
             DesktopUpdateChecker.selectAssetForCurrentOs(assets, "Linux", "amd64")?.name
         )
+    }
+
+    @Test
+    fun toolVersionComparisonHandlesFfmpegAndYtDlpStrings() {
+        assertEquals("9.1", DesktopToolManager.extractDottedVersion("9.1-essentials_build-www.gyan.dev"))
+        assertEquals("7.1.1", DesktopToolManager.extractDottedVersion("n7.1.1-2-g123456"))
+        assertEquals("2026.12.12", DesktopToolManager.extractDottedVersion("2026.12.12"))
+
+        assertFalse(DesktopToolManager.isRemoteVersionNewer("9.1-essentials_build-www.gyan.dev", "9.1"))
+        assertFalse(DesktopToolManager.isRemoteVersionNewer("9.1.0", "9.1"))
+        assertTrue(DesktopToolManager.isRemoteVersionNewer("9.1-essentials_build-www.gyan.dev", "9.1.1"))
+        assertTrue(DesktopToolManager.isRemoteVersionNewer("7.1.1", "9.1"))
+        assertFalse(DesktopToolManager.isRemoteVersionNewer("9.1", "7.1.1"))
+
+        assertTrue(DesktopToolManager.isRemoteVersionNewer("2026.12.06", "2026.12.12"))
+        assertFalse(DesktopToolManager.isRemoteVersionNewer("2026.12.12", "2026.12.12"))
+        assertFalse(DesktopToolManager.isRemoteVersionNewer("2026.12.12", "2026.12.06"))
+    }
+
+    @Test
+    fun managedYtDlpRemovalDeletesManagedBinary() = kotlinx.coroutines.runBlocking {
+        val binDir = tempFolder.newFolder("managed-bin")
+        val manager = DesktopToolManager(binDir)
+        val exeName = if (manager.os == DesktopOs.WINDOWS) "yt-dlp.exe" else "yt-dlp"
+        val fakeYtDlp = File(binDir, exeName)
+        fakeYtDlp.writeText("stub")
+
+        val before = manager.refreshStatus()
+        assertTrue(before.isYtDlpManaged)
+
+        val removeRes = manager.removeYtDlp()
+        assertTrue(removeRes.isSuccess)
+        assertFalse(fakeYtDlp.exists())
+        assertFalse(manager.status.value.isYtDlpManaged)
     }
 }

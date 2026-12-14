@@ -45,26 +45,24 @@ fun MainViewController(
             val isSplitPane = maxWidth >= 840.dp
             val useNavRail = maxWidth >= 600.dp
 
-            LaunchedEffect(isSplitPane, destination) {
+            LaunchedEffect(isSplitPane, destination, state.downloaderEnabled) {
                 if (isSplitPane && destination == IosDestination.PLAYING) {
+                    destination = IosDestination.LIBRARY
+                }
+                if (!state.downloaderEnabled && destination == IosDestination.SEARCH) {
                     destination = IosDestination.LIBRARY
                 }
             }
 
-            val allDestinations = listOf(
-                IosDestination.LIBRARY,
-                IosDestination.SEARCH,
-                IosDestination.PLAYING,
-                IosDestination.SYNC,
-                IosDestination.SETTINGS
-            )
+            val allDestinations = buildList {
+                add(IosDestination.LIBRARY)
+                if (state.downloaderEnabled) add(IosDestination.SEARCH)
+                add(IosDestination.PLAYING)
+                add(IosDestination.SYNC)
+                add(IosDestination.SETTINGS)
+            }
             val railDestinations = if (isSplitPane) {
-                listOf(
-                    IosDestination.LIBRARY,
-                    IosDestination.SEARCH,
-                    IosDestination.SYNC,
-                    IosDestination.SETTINGS
-                )
+                allDestinations.filter { it != IosDestination.PLAYING }
             } else {
                 allDestinations
             }

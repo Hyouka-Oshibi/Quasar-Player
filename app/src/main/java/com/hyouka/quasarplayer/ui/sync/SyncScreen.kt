@@ -75,6 +75,27 @@ fun SyncScreen(
     var pendingImportName by remember { mutableStateOf("") }
     var existingPlaylists by remember { mutableStateOf<List<Playlist>>(emptyList()) }
 
+    // Precomputed set of peer-library track share codes that already exist in our local library
+    val playlistImportVersion by playlistImporter.libraryVersion.collectAsState()
+    var libraryRefreshTick by remember { mutableIntStateOf(0) }
+    var alreadyInLibraryCodes by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(remoteLibrary, libraryRefreshTick, playlistImportVersion) {
+        val lib = remoteLibrary
+        if (lib == null) {
+            alreadyInLibraryCodes = emptySet()
+        } else {
+            alreadyInLibraryCodes = withContext(Dispatchers.IO) {
+                val localTracks = libraryRepository.loadCachedIndex()
+                PlaylistShareCodec.findAlreadyDownloadedShareCodes(
+                    shareCodes = lib.tracks.map { it.shareCode },
+                    libraryTracks = localTracks,
+                    readPurl = { libraryRepository.readOpusPurl(it) }
+                )
+            }
+        }
+    }
+
     fun openPeerLibrary(peer: SyncPeer) {
         browsingPeer = peer
         remoteLibrary = null
@@ -233,18 +254,38 @@ fun SyncScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        Button(
-                                            onClick = {
-                                                PlaylistShareCodec.decodeTrack(rt.shareCode)?.let {
-                                                    pendingSharedTrack = it
+                                        val alreadyLocal = rt.shareCode in alreadyInLibraryCodes
+                                        if (alreadyLocal) {
+                                            AssistChip(
+                                                onClick = {
+                                                    PlaylistShareCodec.decodeTrack(rt.shareCode)?.let {
+                                                        pendingSharedTrack = it
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                label = { Text("In Library") },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
                                                 }
-                                            },
-                                            shape = RoundedCornerShape(12.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                        ) {
-                                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Import")
+                                            )
+                                        } else {
+                                            Button(
+                                                onClick = {
+                                                    PlaylistShareCodec.decodeTrack(rt.shareCode)?.let {
+                                                        pendingSharedTrack = it
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                            ) {
+                                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Import")
+                                            }
                                         }
                                     }
                                 }
@@ -692,7 +733,10 @@ fun SyncScreen(
                 pendingSharedTrack = null
                 onSearchOnline(query)
             },
-            onLibraryUpdated = onLibraryUpdated,
+            onLibraryUpdated = {
+                libraryRefreshTick++
+                onLibraryUpdated()
+            },
             onDismiss = { pendingSharedTrack = null }
         )
     }

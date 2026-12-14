@@ -60,6 +60,7 @@ import com.hyouka.quasarplayer.data.PlaylistImporter
 import com.hyouka.quasarplayer.playback.PlayerController
 import com.hyouka.quasarplayer.source.Downloader
 import com.hyouka.quasarplayer.source.SourceExtractor
+import com.hyouka.quasarplayer.source.YtDlpUpdaterBridge
 import com.hyouka.quasarplayer.sync.QuasarSyncEngine
 import com.hyouka.quasarplayer.sync.SyncCommandAction
 import com.hyouka.quasarplayer.sync.SyncHostBridge
@@ -78,7 +79,6 @@ import com.hyouka.quasarplayer.ui.settings.UpdateCheckResult
 import com.hyouka.quasarplayer.ui.sync.SyncScreen
 import com.hyouka.quasarplayer.ui.theme.QuasarTheme
 import java.util.UUID
-import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
@@ -99,7 +99,11 @@ data class LibraryJumpRequest(
     val openPlaylistsTab: Boolean = false
 )
 
-private val destinations = listOf(Destination.Library, Destination.Search, Destination.Playing, Destination.Sync, Destination.Settings)
+private val destinations = if (EditionConfig.HAS_DOWNLOADER) {
+    listOf(Destination.Library, Destination.Search, Destination.Playing, Destination.Sync, Destination.Settings)
+} else {
+    listOf(Destination.Library, Destination.Playing, Destination.Sync, Destination.Settings)
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -320,17 +324,19 @@ class MainActivity : ComponentActivity() {
             var startupUpdateRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
             val installedAppVersion = remember { AppUpdateChecker.getInstalledVersion(applicationContext) }
 
-            LaunchedEffect(Unit) {
-                withContext(Dispatchers.IO) {
-                    try {
-                        val lastCheck = settingsRepository.lastYtdlpCheckFlow.firstOrNull() ?: 0L
-                        val now = System.currentTimeMillis()
-                        if (now - lastCheck > 3 * 24 * 3600 * 1000L) {
-                            YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
-                            settingsRepository.setLastYtdlpCheck(now)
+            if (EditionConfig.HAS_DOWNLOADER) {
+                LaunchedEffect(Unit) {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            val lastCheck = settingsRepository.lastYtdlpCheckFlow.firstOrNull() ?: 0L
+                            val now = System.currentTimeMillis()
+                            if (now - lastCheck > 3 * 24 * 3600 * 1000L) {
+                                YtDlpUpdaterBridge.update(applicationContext)
+                                settingsRepository.setLastYtdlpCheck(now)
+                            }
+                        } catch (e: Exception) {
+                            e.printStackTrace()
                         }
-                    } catch (e: Exception) {
-                        e.printStackTrace()
                     }
                 }
             }
@@ -619,11 +625,13 @@ private fun AppScaffold(
                         pendingJumpRequest = pendingLibraryJump,
                         onPendingJumpHandled = { pendingLibraryJump = null },
                         onNavigateToOnlineSearch = { query ->
-                            libraryRepository.savedSearchQuery = query
-                            navController.navigate(Destination.Search.route) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
+                            if (EditionConfig.HAS_DOWNLOADER) {
+                                libraryRepository.savedSearchQuery = query
+                                navController.navigate(Destination.Search.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
                             }
                         },
                         onNavigateToPlaying = {
@@ -638,21 +646,23 @@ private fun AppScaffold(
                         isSplitPane = isSplitPane
                     )
                 }
-                composable(Destination.Search.route) {
-                    SearchScreen(
-                        libraryRepository = libraryRepository,
-                        sourceExtractor = sourceExtractor,
-                        downloader = downloader,
-                        playerController = playerController,
-                        playlistImporter = playlistImporter,
-                        onLibraryUpdated = { coroutineScope.launch { libraryRepository.scanLibrary() } },
-                        onShowTrackInLibrary = { trackId ->
-                            navigateToLibrary(LibraryJumpRequest(scrollToTrackId = trackId))
-                        },
-                        onOpenPlaylistsTab = {
-                            navigateToLibrary(LibraryJumpRequest(openPlaylistsTab = true))
-                        }
-                    )
+                if (EditionConfig.HAS_DOWNLOADER) {
+                    composable(Destination.Search.route) {
+                        SearchScreen(
+                            libraryRepository = libraryRepository,
+                            sourceExtractor = sourceExtractor,
+                            downloader = downloader,
+                            playerController = playerController,
+                            playlistImporter = playlistImporter,
+                            onLibraryUpdated = { coroutineScope.launch { libraryRepository.scanLibrary() } },
+                            onShowTrackInLibrary = { trackId ->
+                                navigateToLibrary(LibraryJumpRequest(scrollToTrackId = trackId))
+                            },
+                            onOpenPlaylistsTab = {
+                                navigateToLibrary(LibraryJumpRequest(openPlaylistsTab = true))
+                            }
+                        )
+                    }
                 }
                 composable(Destination.Playing.route) {
                     PlayingScreen(
@@ -696,11 +706,13 @@ private fun AppScaffold(
                             navigateToLibrary(LibraryJumpRequest(openPlaylistsTab = true))
                         },
                         onSearchOnline = { query ->
-                            libraryRepository.savedSearchQuery = query
-                            navController.navigate(Destination.Search.route) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
+                            if (EditionConfig.HAS_DOWNLOADER) {
+                                libraryRepository.savedSearchQuery = query
+                                navController.navigate(Destination.Search.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
                             }
                         }
                     )
@@ -779,7 +791,7 @@ private fun AppScaffold(
             // Medium (600-839dp) & Expanded Tablet (>= 840dp): Left NavigationRail
             // Expanded snaps into a 2-pane split: Left = Library/Search/Settings, Right = live PlayingScreen
             val railDestinations = if (isSplitPane) {
-                listOf(Destination.Library, Destination.Search, Destination.Sync, Destination.Settings)
+                destinations.filter { it != Destination.Playing }
             } else {
                 destinations
             }

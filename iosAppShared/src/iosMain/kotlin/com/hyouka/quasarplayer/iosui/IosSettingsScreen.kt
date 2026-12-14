@@ -251,49 +251,74 @@ fun IosSettingsScreen(
                 }
             }
 
-            // 5. yt-dlp Downloader Card (separate card, 1:1 Android SettingsScreen.kt)
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(text = "yt-dlp Downloader", style = MaterialTheme.typography.titleMedium)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Current version: ${state.ytdlpVersion}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    downloaderUpdateMsg?.let { msg ->
+            // 5. Downloader Card (yt-dlp updater on Full IPA; optional Full IPA link on Bare IPA)
+            if (state.downloaderEnabled) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(text = "yt-dlp Downloader", style = MaterialTheme.typography.titleMedium)
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = msg,
+                            text = "Current version: ${state.ytdlpVersion}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(
-                        onClick = {
-                            isUpdatingDownloader = true
-                            downloaderUpdateMsg = null
-                            actions.updateYtdlp { msg ->
-                                downloaderUpdateMsg = msg
-                                isUpdatingDownloader = false
-                            }
-                        },
-                        enabled = !isUpdatingDownloader,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (isUpdatingDownloader) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
+                        downloaderUpdateMsg?.let { msg ->
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Updating yt-dlp...")
-                        } else {
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = {
+                                isUpdatingDownloader = true
+                                downloaderUpdateMsg = null
+                                actions.updateYtdlp { msg ->
+                                    downloaderUpdateMsg = msg
+                                    isUpdatingDownloader = false
+                                }
+                            },
+                            enabled = !isUpdatingDownloader,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isUpdatingDownloader) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Updating yt-dlp...")
+                            } else {
+                                Icon(Icons.Default.SystemUpdate, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Update Downloader")
+                            }
+                        }
+                    }
+                }
+            } else {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(text = "Online Downloader (Optional)", style = MaterialTheme.typography.titleMedium)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "You are using the lightweight offline Bare edition (no yt-dlp or Python runtime bundled). To enable online search and downloads, sideload the Full IPA from GitHub Releases.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                actions.openExternalUrl("https://github.com/Hyouka-Oshibi/Quasar-Player/releases/latest")
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Icon(Icons.Default.SystemUpdate, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Update Downloader")
+                            Text("View Full Edition on GitHub")
                         }
                     }
                 }
@@ -304,8 +329,9 @@ fun IosSettingsScreen(
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(text = "Quasar Player", style = MaterialTheme.typography.titleMedium)
                     Spacer(modifier = Modifier.height(4.dp))
+                    val editionSuffix = if (state.downloaderEnabled) "" else " (Bare)"
                     Text(
-                        text = "Current version: v0.10.5",
+                        text = "Current version: v0.10.6$editionSuffix",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

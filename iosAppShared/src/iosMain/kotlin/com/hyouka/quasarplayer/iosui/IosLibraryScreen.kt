@@ -81,15 +81,7 @@ fun IosLibraryScreen(
     }
 
     val filteredAndSortedTracks = remember(state.tracks, searchQuery, sortMode, sortAscending) {
-        val q = searchQuery.trim()
-        val filtered = if (q.isEmpty()) {
-            state.tracks
-        } else {
-            state.tracks.filter {
-                it.title.contains(q, ignoreCase = true) ||
-                    (it.artist?.contains(q, ignoreCase = true) == true)
-            }
-        }
+        val filtered = PlaylistShareCodec.filterLibraryTracks(state.tracks, searchQuery)
         when (sortMode) {
             IosSortMode.DATE_ADDED -> {
                 if (sortAscending) filtered.sortedBy { it.lastModified }
@@ -132,10 +124,14 @@ fun IosLibraryScreen(
                     if (extLink != null) {
                         onSearchQueryChange("")
                         keyboardController?.hide()
-                        externalFetchError = null
-                        actions.importExternalPlaylistUrl(extLink.url) { shared, err ->
-                            if (shared != null) detectedSharedPlaylist = shared
-                            else if (!err.isNullOrBlank()) externalFetchError = err
+                        if (!state.downloaderEnabled) {
+                            externalFetchError = "External playlist links require the Full edition."
+                        } else {
+                            externalFetchError = null
+                            actions.importExternalPlaylistUrl(extLink.url) { shared, err ->
+                                if (shared != null) detectedSharedPlaylist = shared
+                                else if (!err.isNullOrBlank()) externalFetchError = err
+                            }
                         }
                         return@OutlinedTextField
                     }
@@ -143,7 +139,7 @@ fun IosLibraryScreen(
                     onSearchQueryChange(newQuery)
                 },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Search or code") },
+                placeholder = { Text("Search, link or code") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {

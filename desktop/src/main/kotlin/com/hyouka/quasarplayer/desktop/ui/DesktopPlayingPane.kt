@@ -337,7 +337,7 @@ fun DesktopPlayingPane(
                             )
                             if (err.contains("ffmpeg", ignoreCase = true)) {
                                 TextButton(onClick = onInstallToolsClick, modifier = Modifier.handCursor()) {
-                                    Text("Install", color = MaterialTheme.colorScheme.onErrorContainer)
+                                    Text("Install ffmpeg", color = MaterialTheme.colorScheme.onErrorContainer)
                                 }
                             }
                             IconButton(

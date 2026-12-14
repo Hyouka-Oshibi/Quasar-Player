@@ -43,6 +43,7 @@ data class IosImportBannerState(
 
 data class IosUiSnapshot(
     val isForeground: Boolean = true,
+    val downloaderEnabled: Boolean = true,
     val theme: AppTheme = AppTheme.SYSTEM,
     val artworkAspectMode: ArtworkAspectMode = ArtworkAspectMode.ADAPTIVE,
     val ignoreAudioFocus: Boolean = false,

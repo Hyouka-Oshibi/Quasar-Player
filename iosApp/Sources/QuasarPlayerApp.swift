@@ -128,6 +128,7 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
         )
         let snap = IosUiSnapshot(
             isForeground: isForeground,
+            downloaderEnabled: downloader.isDownloaderEnabled,
             theme: settings.theme,
             artworkAspectMode: settings.artworkAspectMode,
             ignoreAudioFocus: settings.ignoreAudioFocus,

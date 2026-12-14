@@ -24,6 +24,7 @@ struct IosImportState {
 
 @MainActor
 final class IosDownloader: ObservableObject {
+    let isDownloaderEnabled: Bool = true
     @Published var activeDownloads: [IosDownloadTask] = []
     @Published var importState = IosImportState()
     @Published var ytdlpVersion: String = "Loading..."
@@ -281,8 +282,7 @@ final class IosDownloader: ObservableObject {
         if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
             target = trimmed
         } else {
-            let prefix = source == .soundcloud ? "scsearch12:" : "ytsearch12:"
-            target = prefix + trimmed
+            target = "ytsearch15:\(trimmed)"
         }
 
         return try await Task.detached(priority: .userInitiated) {

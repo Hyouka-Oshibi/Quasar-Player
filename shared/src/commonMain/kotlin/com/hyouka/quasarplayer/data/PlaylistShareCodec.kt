@@ -418,7 +418,7 @@ object PlaylistShareCodec {
      * Lookup keys for every track in [libraryTracks] that carries a source identity, used to mark
      * search results as "already downloaded". Keys are checked independently (no IO, no Opus purl scan):
      * stored sourceType/sourceId/sourceUrl fields, the `[video/track id]` bracket in the filename that
-     * every downloader writes (`Title [dQw4w9WgXcQ].opus`, SC ids are numeric), and normalized URLs.
+     * every downloader writes (`Title [testVideo01].opus`, SC ids are numeric), and normalized URLs.
      * Format: `YOUTUBE:<videoId>`, `SOUNDCLOUD:<numericId>`, `URL:<normalizedUrl>`.
      */
     fun downloadedSourceKeys(libraryTracks: List<Track>): Set<String> {
@@ -493,6 +493,100 @@ object PlaylistShareCodec {
         return "URL:${normalizeUrl(result.webpageUrl)}" in downloadedKeys
     }
 
+    /**
+     * Matches a batch of peer-library track share codes (e.g. `QTR1|...`) against [libraryTracks]
+     * in a single index pass, returning the subset of [shareCodes] already present locally.
+     */
+    fun findAlreadyDownloadedShareCodes(
+        shareCodes: List<String>,
+        libraryTracks: List<Track>,
+        readPurl: (Track) -> String? = { null }
+    ): Set<String> {
+        if (shareCodes.isEmpty() || libraryTracks.isEmpty()) return emptySet()
+        val decodedPairs = shareCodes.mapNotNull { code ->
+            decodeTrack(code)?.let { code to it.item }
+        }
+        if (decodedPairs.isEmpty()) return emptySet()
+
+        val plan = buildImportPlan(
+            shared = SharedPlaylist(name = "", items = decodedPairs.map { it.second }),
+            libraryTracks = libraryTracks,
+            readPurl = readPurl
+        )
+        val matched = HashSet<String>()
+        plan.slots.forEachIndexed { idx, slot ->
+            if (slot is ImportTrackSlot.Matched) {
+                matched.add(decodedPairs[idx].first)
+            }
+        }
+        return matched
+    }
+
+    /**
+     * Filters local [tracks] by title/artist substring, or—when [query] is a media URL—by
+     * matching the extracted YouTube/SoundCloud ID or normalized URL against stored track
+     * metadata and filename `[id]` brackets (works 100% offline on both Bare and Full editions).
+     */
+    fun filterLibraryTracks(tracks: List<Track>, query: String): List<Track> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return tracks
+
+        val looksLikeUrl = trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.contains("youtu.be/", ignoreCase = true) ||
+            trimmed.contains("youtube.com/", ignoreCase = true) ||
+            trimmed.contains("soundcloud.com/", ignoreCase = true)
+
+        if (!looksLikeUrl) {
+            return tracks.filter {
+                it.title.contains(trimmed, ignoreCase = true) ||
+                    (it.artist?.contains(trimmed, ignoreCase = true) == true)
+            }
+        }
+
+        val queryYtId = extractYouTubeIdFromUrl(trimmed)
+        val queryScId = Regex("""soundcloud\.com/tracks/(\d{5,12})""", RegexOption.IGNORE_CASE)
+            .find(trimmed)?.groupValues?.get(1)
+        val queryNormUrl = normalizeUrl(trimmed)
+
+        return tracks.filter { track ->
+            if (track.title.contains(trimmed, ignoreCase = true) ||
+                (track.artist?.contains(trimmed, ignoreCase = true) == true)
+            ) {
+                return@filter true
+            }
+
+            val fromFilename = extractSourceFromFilename(extractFilename(track.uri))
+            val extracted = extractTrackSource(track) { null }
+            val trackIds = listOfNotNull(
+                track.sourceId?.trim()?.takeIf { it.isNotEmpty() },
+                fromFilename.sourceId,
+                extracted.sourceId
+            )
+
+            if (queryYtId != null && trackIds.any { it == queryYtId }) {
+                return@filter true
+            }
+            if (queryScId != null && trackIds.any { it == queryScId || normalizeSoundCloudNumericId(it) == queryScId }) {
+                return@filter true
+            }
+
+            val trackUrls = listOfNotNull(
+                track.sourceUrl?.trim()?.takeIf { it.isNotEmpty() },
+                extracted.sourceUrl
+            )
+            if (queryNormUrl.isNotEmpty() && trackUrls.any { normalizeUrl(it) == queryNormUrl }) {
+                return@filter true
+            }
+
+            if (queryYtId != null && trackUrls.any { extractYouTubeIdFromUrl(it) == queryYtId }) {
+                return@filter true
+            }
+
+            false
+        }
+    }
+
     fun extractSourceFromFilename(filename: String): ExtractedTrackSource {
         val match = bracketIdRegex.find(filename.trim()) ?: return ExtractedTrackSource()
         val rawId = match.groupValues[1].trim()
@@ -534,6 +628,16 @@ object PlaylistShareCodec {
                 val norm = normalizeUrl(fast.sourceUrl)
                 if (!byNormalizedUrl.containsKey(norm)) byNormalizedUrl[norm] = track
                 indexed = true
+            }
+            if (fast.sourceId.isNullOrBlank()) {
+                val fromFilename = extractSourceFromFilename(extractFilename(track.uri))
+                if (fromFilename.sourceType == SourceType.YOUTUBE && !fromFilename.sourceId.isNullOrBlank()) {
+                    if (!byYtId.containsKey(fromFilename.sourceId)) byYtId[fromFilename.sourceId] = track
+                    indexed = true
+                } else if (fromFilename.sourceType == SourceType.SOUNDCLOUD && !fromFilename.sourceId.isNullOrBlank()) {
+                    if (!byScId.containsKey(fromFilename.sourceId)) byScId[fromFilename.sourceId] = track
+                    indexed = true
+                }
             }
             if (!indexed) {
                 unindexedTracks.add(track)

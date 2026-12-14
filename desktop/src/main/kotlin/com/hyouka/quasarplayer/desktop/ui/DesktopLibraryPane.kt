@@ -124,12 +124,7 @@ fun DesktopLibraryPane(
     val tracksById = remember(tracks) { tracks.associateBy { it.id } }
 
     val filteredSortedTracks = remember(tracks, searchQuery, sortMode, sortAscending) {
-        val q = searchQuery.trim().lowercase()
-        val filtered = if (q.isEmpty()) tracks else {
-            tracks.filter { t ->
-                t.title.lowercase().contains(q) || (t.artist?.lowercase()?.contains(q) == true)
-            }
-        }
+        val filtered = PlaylistShareCodec.filterLibraryTracks(tracks, searchQuery)
         val sorted = when (sortMode) {
             DesktopSortMode.DATE_ADDED -> filtered.sortedBy { it.lastModified }
             DesktopSortMode.TITLE -> filtered.sortedBy { it.title.lowercase() }
@@ -501,7 +496,7 @@ fun DesktopLibraryPane(
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = { Text("Search tracks or paste QTR1/QPL2 code...") },
+                            placeholder = { Text("Search, link or code") },
                             singleLine = true,
                             shape = QuasarShapes.Control,
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
@@ -674,12 +669,7 @@ fun DesktopLibraryPane(
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null)
                                 Column(modifier = Modifier.weight(1f)) {
-                                    val label = when (detectedExternalPlaylist.platform) {
-                                        com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.YOUTUBE -> "YouTube Playlist"
-                                        com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SOUNDCLOUD -> "SoundCloud Playlist"
-                                        com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SPOTIFY -> "Spotify Playlist"
-                                    }
-                                    Text("$label Detected", fontWeight = FontWeight.SemiBold)
+                                    Text("Playlist Detected", fontWeight = FontWeight.SemiBold)
                                     Text("Import & download missing tracks", style = MaterialTheme.typography.bodySmall)
                                 }
                                 Button(

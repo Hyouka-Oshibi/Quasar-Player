@@ -74,4 +74,31 @@ class AppUpdateCheckerTest {
         assertNotNull(release)
         assertNull(release!!.apkDownloadUrl)
     }
+
+    @Test
+    fun parseReleaseJson_selectsMatchingEditionApk() {
+        val json = """
+            {
+              "tag_name": "0.10.6",
+              "name": "Quasar Player 0.10.6",
+              "body": "Bare and Full editions",
+              "html_url": "https://github.com/Hyouka-Oshibi/Quasar-Player/releases/tag/0.10.6",
+              "assets": [
+                {
+                  "name": "QuasarPlayer-bare.0.10.6.apk",
+                  "browser_download_url": "https://example.com/QuasarPlayer-bare.0.10.6.apk"
+                },
+                {
+                  "name": "QuasarPlayer.0.10.6.apk",
+                  "browser_download_url": "https://example.com/QuasarPlayer.0.10.6.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val bare = AppUpdateChecker.parseReleaseJson(json, preferBareApk = true)
+        val full = AppUpdateChecker.parseReleaseJson(json, preferBareApk = false)
+        assertEquals("https://example.com/QuasarPlayer-bare.0.10.6.apk", bare?.apkDownloadUrl)
+        assertEquals("https://example.com/QuasarPlayer.0.10.6.apk", full?.apkDownloadUrl)
+    }
 }

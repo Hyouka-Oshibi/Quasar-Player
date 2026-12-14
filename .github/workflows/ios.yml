@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: "Version label (e.g. 0.10.5)"
+        description: "Version label (e.g. 0.10.6)"
         required: false
-        default: "0.10.5"
+        default: "0.10.6"
 
 jobs:
   build-ios-ipa:
@@ -59,7 +59,7 @@ jobs:
           cd iosApp
           xcodegen generate
 
-      - name: Build iOS App (iphoneos arm64)
+      - name: Build iOS Apps (Full & Bare, iphoneos arm64)
         run: |
           cd iosApp
           xcodebuild \
@@ -68,31 +68,47 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
-            -derivedDataPath build/DerivedData \
+            -derivedDataPath build/DerivedDataFull \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+          xcodebuild \
+            -project QuasarPlayer.xcodeproj \
+            -scheme QuasarPlayerBare \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedDataBare \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             build
 
-      - name: Ad-hoc Sign & Package IPA (AltStore / SideStore / Sideloadly / TrollStore)
+      - name: Ad-hoc Sign & Package IPAs (Full + Bare)
         run: |
-          APP_PATH=$(find iosApp/build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
-          if [ -z "$APP_PATH" ]; then echo "Built .app not found!"; exit 1; fi
-          echo "=== Verifying Info.plist ==="
-          plutil -p "$APP_PATH/Info.plist"
-          plutil -p "$APP_PATH/Info.plist" | grep -q "UILaunchStoryboardName"
-          plutil -p "$APP_PATH/Info.plist" | grep -q "CADisableMinimumFrameDurationOnPhone"
-          plutil -p "$APP_PATH/Info.plist" | grep -q "UIBackgroundModes"
-          echo "=== Ad-hoc signing QuasarPlayer.app ==="
-          codesign --force --sign - --timestamp=none "$APP_PATH"
-          codesign --verify --verbose=2 "$APP_PATH"
-          mkdir -p dist/Payload
-          cp -R "$APP_PATH" dist/Payload/
-          cd dist
-          VER="${{ inputs.version_tag || '0.10.5' }}"
-          zip -qry "QuasarPlayer-${VER}-ios.ipa" Payload
-          rm -rf Payload
-          ls -lh "QuasarPlayer-${VER}-ios.ipa"
+          VER="${{ inputs.version_tag || '0.10.6' }}"
+          mkdir -p dist
+          package_ipa() {
+            local DERIVED="$1"
+            local OUT_NAME="$2"
+            local APP_PATH
+            APP_PATH=$(find "iosApp/build/${DERIVED}/Build/Products/Release-iphoneos" -maxdepth 1 -name "*.app" | head -n 1)
+            if [ -z "$APP_PATH" ]; then echo "Built .app not found in ${DERIVED}!"; exit 1; fi
+            plutil -p "$APP_PATH/Info.plist" | grep -q "UILaunchStoryboardName"
+            plutil -p "$APP_PATH/Info.plist" | grep -q "CADisableMinimumFrameDurationOnPhone"
+            plutil -p "$APP_PATH/Info.plist" | grep -q "UIBackgroundModes"
+            codesign --force --sign - --timestamp=none "$APP_PATH"
+            codesign --verify --verbose=2 "$APP_PATH"
+            rm -rf dist/Payload
+            mkdir -p dist/Payload
+            cp -R "$APP_PATH" dist/Payload/
+            (cd dist && zip -qry "$OUT_NAME" Payload)
+            rm -rf dist/Payload
+            ls -lh "dist/$OUT_NAME"
+          }
+          package_ipa "DerivedDataFull" "QuasarPlayer-${VER}-ios.ipa"
+          package_ipa "DerivedDataBare" "QuasarPlayer-${VER}-ios-bare.ipa"
 
       - uses: actions/upload-artifact@v4
         with:

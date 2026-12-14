@@ -406,44 +406,94 @@ fun DesktopSettingsPane(
             }
         }
 
-        // Downloader & Playback Tools (yt-dlp + ffmpeg each have their own Install/Update action)
-        SettingsSectionCard(title = "Downloader & Playback Tools") {
+        // Audio Playback Engine (ffmpeg)
+        SettingsSectionCard(title = "Audio Playback Engine") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 ToolStatusRow(
                     name = "ffmpeg",
                     installed = toolStatus.hasFfmpeg,
-                    detail = toolStatus.ffmpegVersion ?: toolStatus.ffmpegPath ?: "Not installed (required for playback & Opus)",
+                    detail = toolStatus.ffmpegVersion ?: toolStatus.ffmpegPath ?: "Not installed (required for local .opus, .mp3, .m4a, .flac playback)",
                     actionLabel = if (toolStatus.hasFfmpeg) "Update ffmpeg" else "Install ffmpeg",
                     actionEnabled = !toolStatus.isInstalling,
                     onAction = {
                         scope.launch {
                             val res = toolManager.installFfmpeg()
-                            if (res.isSuccess) {
-                                onShowMessage("ffmpeg is up to date!")
-                                onRescanLibrary()
-                            } else {
-                                onShowMessage("ffmpeg update failed: ${res.exceptionOrNull()?.message}")
+                            res.onSuccess { outcome ->
+                                if (outcome.updated) {
+                                    val ver = outcome.version?.let { " ($it)" }.orEmpty()
+                                    val pauseNote = if (outcome.stoppedPlayback) " — playback was paused during the update" else ""
+                                    onShowMessage("ffmpeg updated$ver!$pauseNote")
+                                    onRescanLibrary()
+                                } else {
+                                    val ver = outcome.version?.let { " ($it)" }.orEmpty()
+                                    onShowMessage("ffmpeg is already up to date$ver")
+                                }
+                            }.onFailure { err ->
+                                onShowMessage("ffmpeg update failed: ${err.message}")
                             }
                         }
                     }
                 )
+            }
+        }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+        // Optional Online Downloader (yt-dlp) — opt-in external tool; unlocks Search tab when installed
+        SettingsSectionCard(title = "Optional Online Downloader") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Quasar Player starts as a bare local music player. Installing yt-dlp (external tool from official GitHub releases) unlocks the Search tab and online track/playlist downloading.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
 
                 ToolStatusRow(
                     name = "yt-dlp",
                     installed = toolStatus.hasYtDlp,
-                    detail = toolStatus.ytDlpVersion ?: toolStatus.ytDlpPath ?: "Not installed (required for downloads & previews)",
+                    detail = toolStatus.ytDlpVersion ?: toolStatus.ytDlpPath ?: "Not installed (bare local player mode)",
                     actionLabel = if (toolStatus.hasYtDlp) "Update yt-dlp" else "Install yt-dlp",
                     actionEnabled = !toolStatus.isInstalling,
                     onAction = {
                         scope.launch {
                             val res = toolManager.installOrUpdateYtDlp()
-                            if (res.isSuccess) onShowMessage("yt-dlp is up to date!")
-                            else onShowMessage("yt-dlp update failed: ${res.exceptionOrNull()?.message}")
+                            res.onSuccess { outcome ->
+                                val ver = outcome.version?.let { " ($it)" }.orEmpty()
+                                if (outcome.updated) {
+                                    onShowMessage("yt-dlp updated$ver! Search tab is now available.")
+                                } else {
+                                    onShowMessage("yt-dlp is already up to date$ver")
+                                }
+                            }.onFailure { err ->
+                                onShowMessage("yt-dlp update failed: ${err.message}")
+                            }
                         }
                     }
                 )
+
+                if (toolStatus.isYtDlpManaged) {
+                    OutlinedButton(
+                        shape = QuasarShapes.Control,
+                        modifier = Modifier.fillMaxWidth().height(40.dp).handCursor(),
+                        enabled = !toolStatus.isInstalling,
+                        onClick = {
+                            scope.launch {
+                                val res = toolManager.removeYtDlp()
+                                res.onSuccess { fullyRemoved ->
+                                    if (fullyRemoved) {
+                                        onShowMessage("yt-dlp removed — returned to bare music player mode")
+                                    } else {
+                                        onShowMessage("Removed managed yt-dlp (system PATH yt-dlp still present)")
+                                    }
+                                }.onFailure { err ->
+                                    onShowMessage("Could not remove yt-dlp: ${err.message}")
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Remove yt-dlp (Return to Bare Player)")
+                    }
+                }
 
                 if (toolStatus.isInstalling) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -458,29 +508,6 @@ fun DesktopSettingsPane(
                         } else {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
-                    }
-                }
-
-                if (!toolStatus.hasFfmpeg || !toolStatus.hasYtDlp) {
-                    Button(
-                        shape = QuasarShapes.Control,
-                        modifier = Modifier.fillMaxWidth().height(44.dp),
-                        onClick = {
-                            scope.launch {
-                                val res = toolManager.installAllMissing()
-                                if (res.isSuccess) {
-                                    onShowMessage("All tools installed & ready!")
-                                    onRescanLibrary()
-                                } else {
-                                    onShowMessage("Install failed: ${res.exceptionOrNull()?.message}")
-                                }
-                            }
-                        },
-                        enabled = !toolStatus.isInstalling
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Install All Missing Tools")
                     }
                 }
             }

@@ -133,45 +133,18 @@ fun IosSearchScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Source Chips + Search FilterChip — 1:1 Android SearchScreen.kt
+        // Clean unbranded Search bar action (direct links & playlists auto-detected in backend)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = selectedSource == SourceType.YOUTUBE,
-                    onClick = {
-                        if (selectedSource != SourceType.YOUTUBE) {
-                            selectedSource = SourceType.YOUTUBE
-                            if (searchQuery.isNotBlank()) {
-                                performSearch(searchQuery, SourceType.YOUTUBE)
-                            }
-                        }
-                    },
-                    label = { Text("YouTube") }
-                )
-                FilterChip(
-                    selected = selectedSource == SourceType.SOUNDCLOUD,
-                    onClick = {
-                        if (selectedSource != SourceType.SOUNDCLOUD) {
-                            selectedSource = SourceType.SOUNDCLOUD
-                            if (searchQuery.isNotBlank()) {
-                                performSearch(searchQuery, SourceType.SOUNDCLOUD)
-                            }
-                        }
-                    },
-                    label = { Text("SoundCloud") }
-                )
-            }
-
             FilterChip(
                 selected = isSearching,
                 onClick = {
                     keyboardController?.hide()
                     if (searchQuery.isNotBlank() && !isSearching) {
-                        performSearch(searchQuery, selectedSource)
+                        performSearch(searchQuery, SourceType.YOUTUBE)
                     }
                 },
                 enabled = searchQuery.isNotBlank(),

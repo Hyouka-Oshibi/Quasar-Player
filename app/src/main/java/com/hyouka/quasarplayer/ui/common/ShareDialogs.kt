@@ -348,7 +348,13 @@ fun SharedSongDetectedDialog(
                             }
                         }
 
-                        if (onlineResult != null) {
+                        if (!com.hyouka.quasarplayer.EditionConfig.HAS_DOWNLOADER) {
+                            Text(
+                                text = "Install the Full edition in Settings → Online Downloader to download missing tracks.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else if (onlineResult != null) {
                             OutlinedButton(
                                 onClick = { previewTarget = onlineResult },
                                 modifier = Modifier.fillMaxWidth()
@@ -397,50 +403,54 @@ fun SharedSongDetectedDialog(
                     }
                 }
                 is ImportTrackSlot.MissingDownloadable -> {
-                    Button(
-                        onClick = {
-                            val target = onlineResult
-                            if (target != null) {
-                                onDismiss()
-                                Toast.makeText(context, "Downloading '${target.title}'...", Toast.LENGTH_SHORT).show()
-                                downloader.enqueueDownload(target) { success ->
-                                    if (success) {
-                                        Toast.makeText(context, "Downloaded '${target.title}'", Toast.LENGTH_SHORT).show()
-                                        onLibraryUpdated()
-                                    } else {
-                                        Toast.makeText(context, "Download failed", Toast.LENGTH_SHORT).show()
+                    if (com.hyouka.quasarplayer.EditionConfig.HAS_DOWNLOADER) {
+                        Button(
+                            onClick = {
+                                val target = onlineResult
+                                if (target != null) {
+                                    onDismiss()
+                                    Toast.makeText(context, "Downloading '${target.title}'...", Toast.LENGTH_SHORT).show()
+                                    downloader.enqueueDownload(target) { success ->
+                                        if (success) {
+                                            Toast.makeText(context, "Downloaded '${target.title}'", Toast.LENGTH_SHORT).show()
+                                            onLibraryUpdated()
+                                        } else {
+                                            Toast.makeText(context, "Download failed", Toast.LENGTH_SHORT).show()
+                                        }
                                     }
                                 }
+                            },
+                            enabled = onlineResult != null
+                        ) {
+                            if (isResolvingOnline) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Loading...")
+                            } else {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Download")
                             }
-                        },
-                        enabled = onlineResult != null
-                    ) {
-                        if (isResolvingOnline) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Loading...")
-                        } else {
-                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Download")
                         }
                     }
                 }
                 is ImportTrackSlot.MissingLocalOnly -> {
-                    Button(
-                        onClick = {
-                            val q = listOfNotNull(slot.item.title, slot.item.artist).joinToString(" ").trim()
-                            onDismiss()
-                            onSearchOnline(q)
+                    if (com.hyouka.quasarplayer.EditionConfig.HAS_DOWNLOADER) {
+                        Button(
+                            onClick = {
+                                val q = listOfNotNull(slot.item.title, slot.item.artist).joinToString(" ").trim()
+                                onDismiss()
+                                onSearchOnline(q)
+                            }
+                        ) {
+                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Search Online")
                         }
-                    ) {
-                        Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Search Online")
                     }
                 }
                 null -> {}
@@ -629,8 +639,13 @@ fun ImportPlaylistPreviewDialog(
                     )
                     if (plan.missingDownloadableCount > 0) {
                         Text(
-                            text = "• ${plan.missingDownloadableCount} missing (will download automatically)",
-                            style = MaterialTheme.typography.bodySmall
+                            text = if (com.hyouka.quasarplayer.EditionConfig.HAS_DOWNLOADER) {
+                                "• ${plan.missingDownloadableCount} missing (will download automatically)"
+                            } else {
+                                "• ${plan.missingDownloadableCount} missing (requires Full edition in Settings to download)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (com.hyouka.quasarplayer.EditionConfig.HAS_DOWNLOADER) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (plan.localOnlyCount > 0) {
@@ -642,7 +657,7 @@ fun ImportPlaylistPreviewDialog(
                     }
                 }
 
-                if (plan.missingDownloadableCount > 0 && plan.matchedCount > 0) {
+                if (com.hyouka.quasarplayer.EditionConfig.HAS_DOWNLOADER && plan.missingDownloadableCount > 0 && plan.matchedCount > 0) {
                     OutlinedButton(
                         onClick = {
                             val targetName = editableImportName.trim().ifEmpty { plan.playlistName }
@@ -662,34 +677,52 @@ fun ImportPlaylistPreviewDialog(
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    val targetName = editableImportName.trim().ifEmpty { plan.playlistName }
-                    onDismiss()
-                    onImportStarted()
-                    playlistImporter.startImport(targetName, plan) { result ->
-                        scope.launch(Dispatchers.Main) {
+            if (!com.hyouka.quasarplayer.EditionConfig.HAS_DOWNLOADER) {
+                Button(
+                    onClick = {
+                        val targetName = editableImportName.trim().ifEmpty { plan.playlistName }
+                        onDismiss()
+                        onImportStarted()
+                        playlistImporter.importExistingOnly(targetName, plan) { count ->
+                            scope.launch(Dispatchers.Main) {
+                                Toast.makeText(context, "Imported '$targetName' ($count existing tracks)", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    enabled = plan.matchedCount > 0
+                ) {
+                    Text("Import Existing (${plan.matchedCount})")
+                }
+            } else {
+                Button(
+                    onClick = {
+                        val targetName = editableImportName.trim().ifEmpty { plan.playlistName }
+                        onDismiss()
+                        onImportStarted()
+                        playlistImporter.startImport(targetName, plan) { result ->
+                            scope.launch(Dispatchers.Main) {
+                                Toast.makeText(
+                                    context,
+                                    "Imported '${result.playlistName}' (${result.matchedCount + result.downloadedCount} tracks)",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                        if (plan.missingDownloadableCount > 0) {
                             Toast.makeText(
                                 context,
-                                "Imported '${result.playlistName}' (${result.matchedCount + result.downloadedCount} tracks)",
-                                Toast.LENGTH_LONG
+                                "Importing '$targetName' (${plan.missingDownloadableCount} downloading)...",
+                                Toast.LENGTH_SHORT
                             ).show()
                         }
-                    }
-                    if (plan.missingDownloadableCount > 0) {
-                        Toast.makeText(
-                            context,
-                            "Importing '$targetName' (${plan.missingDownloadableCount} downloading)...",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                },
-                enabled = plan.matchedCount > 0 || plan.missingDownloadableCount > 0
-            ) {
-                Text(
-                    if (plan.missingDownloadableCount > 0) "Import & Download (${plan.missingDownloadableCount})"
-                    else "Import"
-                )
+                    },
+                    enabled = plan.matchedCount > 0 || plan.missingDownloadableCount > 0
+                ) {
+                    Text(
+                        if (plan.missingDownloadableCount > 0) "Import & Download (${plan.missingDownloadableCount})"
+                        else "Import"
+                    )
+                }
             }
         },
         dismissButton = {

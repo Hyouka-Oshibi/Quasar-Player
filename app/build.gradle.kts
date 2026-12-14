@@ -21,8 +21,8 @@ android {
         applicationId = "com.hyouka.quasarplayer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "0.10.5"
+        versionCode = 24
+        versionName = "0.10.6"
         ndk {
             abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
         }
@@ -55,11 +55,26 @@ android {
         }
     }
 
+    flavorDimensions += "edition"
+    productFlavors {
+        create("bare") {
+            dimension = "edition"
+        }
+        create("full") {
+            dimension = "edition"
+        }
+    }
+
     applicationVariants.all {
         if (buildType.name == "release") {
+            val isBare = flavorName == "bare"
+            val apkName = if (isBare) {
+                "QuasarPlayer-bare.$versionName.apk"
+            } else {
+                "QuasarPlayer.$versionName.apk"
+            }
             outputs.all {
-                (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName =
-                    "QuasarPlayer.$versionName.apk"
+                (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName = apkName
             }
         }
     }
@@ -116,9 +131,9 @@ dependencies {
     // JSON serialization
     implementation("com.squareup.moshi:moshi-kotlin:1.15.2")
 
-    // YoutubeDL & Extractor & Networking
-    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
-    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+    // YoutubeDL & FFmpeg are ONLY bundled in the `full` flavor; `bare` is a pure local player
+    "fullImplementation"("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    "fullImplementation"("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("net.jthink:jaudiotagger:3.0.1")
 

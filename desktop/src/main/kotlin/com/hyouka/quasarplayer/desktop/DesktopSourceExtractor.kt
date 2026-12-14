@@ -8,11 +8,8 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -27,8 +24,6 @@ class DesktopSourceExtractor(
         .build()
 
     private val cache = ConcurrentHashMap<String, List<SearchResult>>()
-    @Volatile
-    private var scClientId: String? = null
 
     suspend fun parseDirectUrl(url: String): SearchResult? = withContext(Dispatchers.IO) {
         val trimmed = url.trim()
@@ -45,74 +40,17 @@ class DesktopSourceExtractor(
             }
         }
 
-        if (trimmed.contains("soundcloud.com/")) {
-            var title = "SoundCloud Track"
-            var author = "SoundCloud"
-            var thumb: String? = null
-            var duration = 0L
-            var resolvedId: String? = null
-            var resolvedPermalink = trimmed
-
-            try {
-                var finalUrl = trimmed.replace("m.soundcloud.com", "soundcloud.com")
-                if (finalUrl.contains("on.soundcloud.com")) {
-                    val redirectReq = Request.Builder().url(finalUrl).head().build()
-                    client.newCall(redirectReq).execute().use { redirectRes ->
-                        finalUrl = redirectRes.request.url.toString().replace("m.soundcloud.com", "soundcloud.com")
-                    }
-                }
-                resolvedPermalink = finalUrl
-
-                val clientId = getSoundCloudClientId()
-                if (clientId != null) {
-                    val resolveUrl = HttpUrl.Builder()
-                        .scheme("https")
-                        .host("api-v2.soundcloud.com")
-                        .addPathSegment("resolve")
-                        .addQueryParameter("url", finalUrl)
-                        .addQueryParameter("client_id", clientId)
-                        .build()
-                    val req = Request.Builder().url(resolveUrl).build()
-                    client.newCall(req).execute().use { res ->
-                        if (res.isSuccessful) {
-                            val body = res.body?.string()
-                            if (body != null) {
-                                val map = moshi.adapter(Map::class.java).fromJson(body) as? Map<*, *>
-                                if (map != null) {
-                                    resolvedId = (map["id"] as? Number)?.toLong()?.toString() ?: map["id"]?.toString()
-                                    title = map["title"]?.toString() ?: title
-                                    val user = map["user"] as? Map<*, *>
-                                    author = user?.get("username")?.toString() ?: author
-                                    thumb = map["artwork_url"]?.toString()?.replace("-large", "-t500x500") ?: thumb
-                                    duration = (map["duration"] as? Number)?.toLong() ?: 0L
-                                    resolvedPermalink = map["permalink_url"]?.toString() ?: resolvedPermalink
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
-
-            return@withContext SearchResult(
-                id = resolvedId ?: trimmed.hashCode().toString(),
-                title = MetadataCleaner.cleanTitle(title),
-                uploader = MetadataCleaner.cleanChannelName(author),
-                durationMs = duration,
-                thumbnailUrl = thumb,
-                source = SourceType.SOUNDCLOUD,
-                webpageUrl = resolvedPermalink
-            )
-        }
-
-        null
+        // Delegate any other pasted media URL generically to yt-dlp
+        resolveSingleUrlViaYtDlp(trimmed)
     }
 
     suspend fun resolveYouTubeTrackById(videoId: String): SearchResult = withContext(Dispatchers.IO) {
-        var title = "YouTube Video"
-        var author = "YouTube"
+        val canonicalUrl = "https://www.youtube.com/watch?v=$videoId"
+        var title = "Media Track"
+        var author = "Unknown Artist"
         try {
             val req = Request.Builder()
-                .url("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$videoId&format=json")
+                .url("https://www.youtube.com/oembed?url=$canonicalUrl&format=json")
                 .build()
             client.newCall(req).execute().use { res ->
                 if (res.isSuccessful) {
@@ -135,224 +73,158 @@ class DesktopSourceExtractor(
             durationMs = 0L,
             thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
             source = SourceType.YOUTUBE,
-            webpageUrl = "https://www.youtube.com/watch?v=$videoId"
+            webpageUrl = canonicalUrl
         )
     }
 
     suspend fun resolveSoundCloudTrackById(trackId: String): SearchResult? = withContext(Dispatchers.IO) {
-        val clientId = getSoundCloudClientId() ?: return@withContext null
-        try {
-            val url = HttpUrl.Builder()
-                .scheme("https")
-                .host("api-v2.soundcloud.com")
-                .addPathSegment("tracks")
-                .addPathSegment(trackId)
-                .addQueryParameter("client_id", clientId)
-                .build()
-            val req = Request.Builder().url(url).build()
-            client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return@withContext null
-                val body = res.body?.string() ?: return@withContext null
-                val map = moshi.adapter(Map::class.java).fromJson(body) as? Map<*, *> ?: return@withContext null
-                val permalink = map["permalink_url"]?.toString() ?: return@withContext null
-                val title = map["title"]?.toString() ?: "SoundCloud Track"
-                val user = map["user"] as? Map<*, *>
-                val artist = user?.get("username")?.toString() ?: "Unknown Artist"
-                val durationMs = (map["duration"] as? Number)?.toLong() ?: 0L
-                val thumb = map["artwork_url"]?.toString()?.replace("-large", "-t500x500")
-                SearchResult(
-                    id = trackId,
-                    title = MetadataCleaner.cleanTitle(title),
-                    uploader = MetadataCleaner.cleanChannelName(artist),
-                    durationMs = durationMs,
-                    thumbnailUrl = thumb,
-                    source = SourceType.SOUNDCLOUD,
-                    webpageUrl = permalink
-                )
+        val cleanId = trackId.trim()
+        if (cleanId.isEmpty()) return@withContext null
+        resolveSingleUrlViaYtDlp("https://api.soundcloud.com/tracks/$cleanId", fallbackId = cleanId)
+    }
+
+    private fun resolveSingleUrlViaYtDlp(url: String, fallbackId: String? = null): SearchResult? {
+        val ytDlp = toolManager.findYtDlp() ?: return null
+        return try {
+            val proc = ProcessBuilder(
+                ytDlp.absolutePath,
+                "--no-playlist",
+                "--skip-download",
+                "--no-warnings",
+                "--force-ipv4",
+                "--socket-timeout", "15",
+                "--dump-single-json",
+                url
+            ).redirectErrorStream(false).start()
+
+            val errThread = Thread {
+                runCatching { proc.errorStream.bufferedReader().use { it.readText() } }
+            }.apply { isDaemon = true; start() }
+
+            val stdout = proc.inputStream.bufferedReader().use { it.readText() }
+            errThread.join(1500L)
+            val finished = proc.waitFor(25, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                return null
             }
+            if (proc.exitValue() != 0 || stdout.isBlank()) return null
+
+            val map = moshi.adapter(Map::class.java).fromJson(stdout) as? Map<*, *> ?: return null
+            val detectedSource = if (url.contains("soundcloud.com", ignoreCase = true)) {
+                SourceType.SOUNDCLOUD
+            } else {
+                SourceType.YOUTUBE
+            }
+            parseSearchResultMap(map, detectedSource, fallbackUrl = url, fallbackId = fallbackId)
         } catch (_: Exception) {
             null
         }
     }
 
-    suspend fun search(query: String, source: SourceType): List<SearchResult> = withContext(Dispatchers.IO) {
+    suspend fun search(query: String, source: SourceType = SourceType.YOUTUBE): List<SearchResult> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext emptyList()
 
-        val key = "${source.name}:$trimmed"
+        val key = "SEARCH:$trimmed"
         cache[key]?.let { return@withContext it }
 
-        val results = when (source) {
-            SourceType.YOUTUBE -> nativeYouTubeSearch(trimmed)
-            SourceType.SOUNDCLOUD -> nativeSoundCloudSearch(trimmed)
+        val ytDlp = toolManager.findYtDlp()
+            ?: throw IllegalStateException("yt-dlp is not installed. Install it in Settings -> Optional Online Downloader.")
+
+        val results = mutableListOf<SearchResult>()
+        val proc = ProcessBuilder(
+            ytDlp.absolutePath,
+            "--flat-playlist",
+            "--skip-download",
+            "--no-warnings",
+            "--force-ipv4",
+            "--socket-timeout", "15",
+            "--dump-json",
+            "ytsearch15:$trimmed"
+        ).redirectErrorStream(false).start()
+
+        var stderr = ""
+        val errThread = Thread {
+            stderr = runCatching { proc.errorStream.bufferedReader().use { it.readText() } }.getOrDefault("")
+        }.apply { isDaemon = true; start() }
+
+        val stdout = proc.inputStream.bufferedReader().use { it.readText() }
+        errThread.join(1500L)
+        val finished = proc.waitFor(30, TimeUnit.SECONDS)
+        if (!finished) {
+            proc.destroyForcibly()
+            throw IllegalStateException("Search timed out")
         }
+        if (proc.exitValue() != 0 && stdout.isBlank()) {
+            throw IllegalStateException(stderr.lines().lastOrNull { it.isNotBlank() } ?: "yt-dlp search failed")
+        }
+
+        for (line in stdout.lines()) {
+            val trimmedLine = line.trim()
+            if (!trimmedLine.startsWith("{")) continue
+            try {
+                val map = moshi.adapter(Map::class.java).fromJson(trimmedLine) as? Map<*, *> ?: continue
+                val parsed = parseSearchResultMap(map, SourceType.YOUTUBE, fallbackUrl = trimmed) ?: continue
+                results.add(parsed)
+            } catch (_: Exception) {}
+        }
+
         if (results.isNotEmpty()) {
             cache[key] = results
         }
         results
     }
 
-    private fun nativeYouTubeSearch(query: String): List<SearchResult> {
-        val requestPayload = mapOf(
-            "context" to mapOf(
-                "client" to mapOf(
-                    "clientName" to "WEB",
-                    "clientVersion" to "2.20230810.05.00"
-                )
-            ),
-            "query" to query
+    private fun parseSearchResultMap(
+        map: Map<*, *>,
+        source: SourceType,
+        fallbackUrl: String,
+        fallbackId: String? = null
+    ): SearchResult? {
+        val isLive = map["is_live"] as? Boolean == true || map["was_live"] as? Boolean == true
+        if (isLive) return null
+
+        val id = map["id"]?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: fallbackId
+            ?: fallbackUrl.hashCode().toString()
+        val rawTitle = map["title"]?.toString() ?: "Unknown Title"
+        val rawChannel = map["channel"]?.toString()
+            ?: map["uploader"]?.toString()
+            ?: map["artist"]?.toString()
+            ?: map["creator"]?.toString()
+
+        val durationSec = (map["duration"] as? Number)?.toDouble() ?: 0.0
+        val durationMs = (durationSec * 1000.0).toLong().coerceAtLeast(0L)
+
+        val thumbnails = map["thumbnails"] as? List<*>
+        val thumbUrl = (thumbnails?.filterIsInstance<Map<*, *>>()?.lastOrNull {
+            val u = it["url"]?.toString() ?: ""
+            !u.contains(".webp") && !u.contains(".avif")
+        } ?: thumbnails?.lastOrNull() as? Map<*, *>)?.get("url")?.toString()
+            ?: map["thumbnail"]?.toString()
+            ?: if (source == SourceType.YOUTUBE && id.length == 11) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else null
+
+        val webpage = map["webpage_url"]?.toString()
+            ?: map["url"]?.toString()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            ?: if (source == SourceType.YOUTUBE && id.length == 11) "https://www.youtube.com/watch?v=$id" else fallbackUrl
+
+        val actualSource = if (webpage.contains("soundcloud.com", ignoreCase = true)) SourceType.SOUNDCLOUD else source
+
+        return SearchResult(
+            id = id,
+            title = MetadataCleaner.cleanTitle(rawTitle),
+            uploader = MetadataCleaner.cleanChannelName(rawChannel),
+            durationMs = durationMs,
+            thumbnailUrl = thumbUrl,
+            source = actualSource,
+            webpageUrl = webpage
         )
-        val jsonBody = moshi.adapter(Map::class.java).toJson(requestPayload)
-        val request = Request.Builder()
-            .url("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
-            .post(jsonBody.toRequestBody("application/json".toMediaType()))
-            .build()
-
-        val results = mutableListOf<SearchResult>()
-        try {
-            val jsonResponse = client.newCall(request).execute().use { it.body?.string() } ?: return emptyList()
-            val map = moshi.adapter(Map::class.java).fromJson(jsonResponse) as? Map<*, *> ?: return emptyList()
-
-            fun findVideoRenderers(node: Any?) {
-                if (results.size >= 20) return
-                when (node) {
-                    is Map<*, *> -> {
-                        if (node.containsKey("shelfRenderer") ||
-                            node.containsKey("reelShelfRenderer") ||
-                            node.containsKey("richShelfRenderer") ||
-                            node.containsKey("horizontalListRenderer") ||
-                            node.containsKey("searchPyvRenderer") ||
-                            node.containsKey("adSlotRenderer") ||
-                            node.containsKey("carouselAdRenderer") ||
-                            node.containsKey("promotedSparklesWebRenderer") ||
-                            node.containsKey("compactPromotedVideoRenderer")
-                        ) return
-
-                        val renderer = node["videoRenderer"] as? Map<*, *>
-                        if (renderer != null) {
-                            try {
-                                val id = renderer["videoId"]?.toString() ?: return
-                                val titleRuns = (renderer["title"] as? Map<*, *>)?.get("runs") as? List<*>
-                                val title = (titleRuns?.firstOrNull() as? Map<*, *>)?.get("text")?.toString() ?: "Unknown Title"
-
-                                val ownerRuns = (renderer["ownerText"] as? Map<*, *>)?.get("runs") as? List<*>
-                                val channel = (ownerRuns?.firstOrNull() as? Map<*, *>)?.get("text")?.toString() ?: "Unknown Channel"
-
-                                val lengthText = (renderer["lengthText"] as? Map<*, *>)?.get("simpleText")?.toString()
-                                var durationMs = 0L
-                                if (lengthText != null) {
-                                    val parts = lengthText.split(":")
-                                    if (parts.size == 2) {
-                                        durationMs = (parts[0].toLong() * 60 + parts[1].toLong()) * 1000
-                                    } else if (parts.size == 3) {
-                                        durationMs = (parts[0].toLong() * 3600 + parts[1].toLong() * 60 + parts[2].toLong()) * 1000
-                                    }
-                                }
-
-                                val thumbnails = (renderer["thumbnail"] as? Map<*, *>)?.get("thumbnails") as? List<*>
-                                val thumbUrl = (thumbnails?.lastOrNull() as? Map<*, *>)?.get("url")?.toString()
-                                    ?.split("?")?.firstOrNull() ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
-
-                                results.add(
-                                    SearchResult(
-                                        id = id,
-                                        title = MetadataCleaner.cleanTitle(title),
-                                        uploader = MetadataCleaner.cleanChannelName(channel),
-                                        durationMs = durationMs,
-                                        thumbnailUrl = thumbUrl,
-                                        source = SourceType.YOUTUBE,
-                                        webpageUrl = "https://www.youtube.com/watch?v=$id"
-                                    )
-                                )
-                            } catch (_: Exception) {}
-                        } else {
-                            node.values.forEach { findVideoRenderers(it) }
-                        }
-                    }
-                    is List<*> -> node.forEach { findVideoRenderers(it) }
-                }
-            }
-            findVideoRenderers(map)
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        return results
-    }
-
-    private fun getSoundCloudClientId(): String? {
-        scClientId?.let { return it }
-        try {
-            val html = client.newCall(Request.Builder().url("https://soundcloud.com").build())
-                .execute().use { it.body?.string() } ?: return null
-
-            val jsPattern = Regex("""<script crossorigin src="(https://a-v2\.sndcdn\.com/assets/.*?.js)"></script>""")
-            for (match in jsPattern.findAll(html)) {
-                val jsUrl = match.groupValues[1]
-                val jsContent = client.newCall(Request.Builder().url(jsUrl).build())
-                    .execute().use { it.body?.string() } ?: continue
-                val idMatch = Regex("""client_id:"([^"]+)"""").find(jsContent)
-                if (idMatch != null) {
-                    scClientId = idMatch.groupValues[1]
-                    return scClientId
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        return null
-    }
-
-    private fun nativeSoundCloudSearch(query: String): List<SearchResult> {
-        val clientId = getSoundCloudClientId() ?: return emptyList()
-        val url = HttpUrl.Builder()
-            .scheme("https")
-            .host("api-v2.soundcloud.com")
-            .addPathSegment("search")
-            .addPathSegment("tracks")
-            .addQueryParameter("q", query)
-            .addQueryParameter("client_id", clientId)
-            .addQueryParameter("limit", "20")
-            .build()
-
-        val results = mutableListOf<SearchResult>()
-        try {
-            val jsonResponse = client.newCall(Request.Builder().url(url).build())
-                .execute().use { it.body?.string() } ?: return emptyList()
-            val map = moshi.adapter(Map::class.java).fromJson(jsonResponse) as? Map<*, *> ?: return emptyList()
-            val collection = map["collection"] as? List<*> ?: return emptyList()
-            for (item in collection) {
-                val track = item as? Map<*, *> ?: continue
-                try {
-                    val id = (track["id"] as? Number)?.toLong()?.toString() ?: track["id"]?.toString() ?: continue
-                    val title = track["title"]?.toString() ?: "Unknown Title"
-                    val user = track["user"] as? Map<*, *>
-                    val artist = user?.get("username")?.toString() ?: "Unknown Artist"
-                    val durationMs = (track["duration"] as? Number)?.toLong() ?: 0L
-                    val artworkUrl = track["artwork_url"]?.toString()?.replace("-large", "-t500x500")
-                    val permalink = track["permalink_url"]?.toString() ?: "https://soundcloud.com"
-
-                    results.add(
-                        SearchResult(
-                            id = id,
-                            title = MetadataCleaner.cleanTitle(title),
-                            uploader = MetadataCleaner.cleanChannelName(artist),
-                            durationMs = durationMs,
-                            thumbnailUrl = artworkUrl,
-                            source = SourceType.SOUNDCLOUD,
-                            webpageUrl = permalink
-                        )
-                    )
-                } catch (_: Exception) {}
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        return results
     }
 
     suspend fun getStreamInfo(webpageUrl: String): Result<StreamInfo> = withContext(Dispatchers.IO) {
         val ytDlp = toolManager.findYtDlp()
-            ?: return@withContext Result.failure(IllegalStateException("yt-dlp is not installed. Install it in Settings -> Downloader Tools."))
+            ?: return@withContext Result.failure(IllegalStateException("yt-dlp is not installed. Install it in Settings -> Optional Online Downloader."))
 
         try {
             val proc = ProcessBuilder(
@@ -416,7 +288,11 @@ class DesktopSourceExtractor(
         durationSec: Long = 0L
     ): SearchResult? = withContext(Dispatchers.IO) {
         val query = com.hyouka.quasarplayer.data.ExternalPlaylistParser.buildSearchQueryString(title, artist)
-        val candidates = search(query, SourceType.YOUTUBE)
+        val candidates = try {
+            search(query, SourceType.YOUTUBE)
+        } catch (_: Exception) {
+            emptyList()
+        }
         com.hyouka.quasarplayer.data.ExternalPlaylistParser.pickBestYouTubeMatch(
             candidates = candidates,
             title = title,
@@ -430,12 +306,12 @@ class DesktopSourceExtractor(
     ): Result<com.hyouka.quasarplayer.data.SharedPlaylist> = withContext(Dispatchers.IO) {
         if (link.platform == com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SPOTIFY) {
             val type = link.spotifyType ?: "playlist"
-            val id = link.spotifyId ?: return@withContext Result.failure(IllegalArgumentException("Invalid Spotify link"))
+            val id = link.spotifyId ?: return@withContext Result.failure(IllegalArgumentException("Invalid playlist link"))
             return@withContext com.hyouka.quasarplayer.data.ExternalPlaylistParser.fetchSpotifyEmbedPlaylist(type, id)
         }
 
         val ytDlp = toolManager.findYtDlp()
-            ?: return@withContext Result.failure(IllegalStateException("yt-dlp is not installed. Install it in Settings -> Downloader Tools."))
+            ?: return@withContext Result.failure(IllegalStateException("yt-dlp is not installed. Install it in Settings -> Optional Online Downloader."))
 
         try {
             val proc = ProcessBuilder(
@@ -443,12 +319,18 @@ class DesktopSourceExtractor(
                 "--flat-playlist",
                 "--skip-download",
                 "--no-warnings",
+                "--force-ipv4",
                 "-J",
                 link.url
             ).redirectErrorStream(false).start()
 
+            var stderr = ""
+            val errThread = Thread {
+                stderr = runCatching { proc.errorStream.bufferedReader().use { it.readText() } }.getOrDefault("")
+            }.apply { isDaemon = true; start() }
+
             val stdout = proc.inputStream.bufferedReader().use { it.readText() }
-            val stderr = proc.errorStream.bufferedReader().use { it.readText() }
+            errThread.join(2000L)
             val finished = proc.waitFor(60, TimeUnit.SECONDS)
             if (!finished) {
                 proc.destroyForcibly()
@@ -461,8 +343,7 @@ class DesktopSourceExtractor(
             val map = moshi.adapter(Map::class.java).fromJson(stdout) as? Map<*, *>
                 ?: return@withContext Result.failure(IllegalStateException("Invalid playlist JSON"))
 
-            val name = map["title"]?.toString()?.trim()?.takeIf { it.isNotBlank() }
-                ?: if (link.platform == com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SOUNDCLOUD) "SoundCloud Playlist" else "YouTube Playlist"
+            val name = map["title"]?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: "Imported Playlist"
             val author = (map["uploader"] ?: map["channel"])?.toString()?.trim()?.takeIf { it.isNotBlank() }
             val entries = (map["entries"] as? List<*>)?.filterIsInstance<Map<*, *>>().orEmpty()
 

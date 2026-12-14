@@ -180,7 +180,7 @@ fun SearchScreen(
                     isFetchingExternalPlaylist = true
                     Toast.makeText(
                         context,
-                        "Loading ${externalPlaylist.platform.name.lowercase().replaceFirstChar { it.uppercase() }} playlist...",
+                        "Loading playlist...",
                         Toast.LENGTH_SHORT
                     ).show()
                     scope.launch(Dispatchers.IO) {
@@ -255,57 +255,17 @@ fun SearchScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Source Chips and Search Button
+        // Clean generic Search action bar (platform-neutral; direct links & playlists auto-detected in backend)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = selectedSource == SourceType.YOUTUBE,
-                    onClick = {
-                        if (selectedSource != SourceType.YOUTUBE) {
-                            selectedSource = SourceType.YOUTUBE
-                            libraryRepository.savedSelectedSource = SourceType.YOUTUBE
-
-                            val cached = libraryRepository.getCachedResults(SourceType.YOUTUBE, searchQuery)
-                            if (cached != null) {
-                                searchResults = cached
-                            } else if (searchQuery.isNotBlank()) {
-                                searchResults = emptyList()
-                                performSearch(searchQuery, SourceType.YOUTUBE)
-                            }
-                        }
-                    },
-                    label = { Text("YouTube") }
-                )
-                FilterChip(
-                    selected = selectedSource == SourceType.SOUNDCLOUD,
-                    onClick = {
-                        if (selectedSource != SourceType.SOUNDCLOUD) {
-                            selectedSource = SourceType.SOUNDCLOUD
-                            libraryRepository.savedSelectedSource = SourceType.SOUNDCLOUD
-
-                            val cached = libraryRepository.getCachedResults(SourceType.SOUNDCLOUD, searchQuery)
-                            if (cached != null) {
-                                searchResults = cached
-                            } else if (searchQuery.isNotBlank()) {
-                                searchResults = emptyList()
-                                performSearch(searchQuery, SourceType.SOUNDCLOUD)
-                            }
-                        }
-                    },
-                    label = { Text("SoundCloud") }
-                )
-            }
-
-            // Search button matching FilterChip styling
             FilterChip(
                 selected = isSearching,
                 onClick = {
                     if (searchQuery.isNotBlank() && !isSearching) {
-                        performSearch(searchQuery, selectedSource)
+                        performSearch(searchQuery, SourceType.YOUTUBE)
                     }
                 },
                 enabled = searchQuery.isNotBlank(),

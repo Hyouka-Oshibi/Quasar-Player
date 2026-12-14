@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import com.hyouka.quasarplayer.EditionConfig
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
@@ -91,7 +92,10 @@ object AppUpdateChecker {
         }
     }
 
-    suspend fun checkLatestRelease(currentVersion: String): UpdateCheckResult = withContext(Dispatchers.IO) {
+    suspend fun checkLatestRelease(
+        currentVersion: String,
+        preferBareApk: Boolean = !EditionConfig.HAS_DOWNLOADER
+    ): UpdateCheckResult = withContext(Dispatchers.IO) {
         try {
             val request = Request.Builder()
                 .url(RELEASES_API_URL)
@@ -101,7 +105,7 @@ object AppUpdateChecker {
 
             client.newCall(request).execute().use { response ->
                 if (response.code == 403 || response.code == 429) {
-                    return@withContext checkLatestReleaseViaWebFallback(currentVersion)
+                    return@withContext checkLatestReleaseViaWebFallback(currentVersion, preferBareApk)
                 }
                 if (response.code == 404) {
                     return@withContext UpdateCheckResult.Error("No GitHub releases published yet")
@@ -112,7 +116,7 @@ object AppUpdateChecker {
                 val body = response.body?.string()
                     ?: return@withContext UpdateCheckResult.Error("Empty response from GitHub")
 
-                val release = parseReleaseJson(body)
+                val release = parseReleaseJson(body, preferBareApk)
                     ?: return@withContext UpdateCheckResult.Error("Could not parse release info")
 
                 if (isNewerVersion(release.tagName, currentVersion)) {
@@ -126,7 +130,42 @@ object AppUpdateChecker {
         }
     }
 
-    private fun checkLatestReleaseViaWebFallback(currentVersion: String): UpdateCheckResult {
+    /**
+     * Fetches the latest GitHub release targeting a specific edition APK (e.g., switching from Bare to Full).
+     */
+    suspend fun fetchEditionRelease(preferBareApk: Boolean): Result<GitHubReleaseInfo> = withContext(Dispatchers.IO) {
+        try {
+            val request = Request.Builder()
+                .url(RELEASES_API_URL)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "QuasarPlayer-Android")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (response.code == 403 || response.code == 429) {
+                    return@withContext when (val web = checkLatestReleaseViaWebFallback("0.0.0", preferBareApk)) {
+                        is UpdateCheckResult.UpdateAvailable -> Result.success(web.release)
+                        is UpdateCheckResult.Error -> Result.failure(IllegalStateException(web.message))
+                        is UpdateCheckResult.UpToDate -> Result.failure(IllegalStateException("No release found"))
+                    }
+                }
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException("GitHub returned HTTP ${response.code}"))
+                }
+                val body = response.body?.string()
+                    ?: return@withContext Result.failure(IllegalStateException("Empty response from GitHub"))
+                val release = parseReleaseJson(body, preferBareApk)
+                    ?: return@withContext Result.failure(IllegalStateException("Could not parse release info"))
+                Result.success(release)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun checkLatestReleaseViaWebFallback(
+        currentVersion: String,
+        preferBareApk: Boolean = !EditionConfig.HAS_DOWNLOADER
+    ): UpdateCheckResult {
         return try {
             val req = Request.Builder()
                 .url(RELEASES_WEB_LATEST_URL)
@@ -143,7 +182,8 @@ object AppUpdateChecker {
                 return UpdateCheckResult.Error("Could not determine latest release tag")
             }
             val cleanVer = tag.removePrefix("v").removePrefix("V")
-            var apkUrl: String? = "https://github.com/$REPO_SLUG/releases/download/$tag/QuasarPlayer.$cleanVer.apk"
+            val defaultName = if (preferBareApk) "QuasarPlayer-bare.$cleanVer.apk" else "QuasarPlayer.$cleanVer.apk"
+            var apkUrl: String? = "https://github.com/$REPO_SLUG/releases/download/$tag/$defaultName"
             try {
                 val assetsReq = Request.Builder()
                     .url("https://github.com/$REPO_SLUG/releases/expanded_assets/$tag")
@@ -152,9 +192,13 @@ object AppUpdateChecker {
                 client.newCall(assetsReq).execute().use { aRes ->
                     if (aRes.isSuccessful) {
                         val html = aRes.body?.string().orEmpty()
-                        val match = Regex("""href="(/${REPO_SLUG}/releases/download/[^"]+\.apk)"""").find(html)
-                        if (match != null) {
-                            apkUrl = "https://github.com${match.groupValues[1]}"
+                        val apkHrefs = Regex("""href="(/${REPO_SLUG}/releases/download/[^"]+\.apk)"""")
+                            .findAll(html)
+                            .map { it.groupValues[1] }
+                            .toList()
+                        val picked = selectApkHref(apkHrefs, preferBareApk)
+                        if (picked != null) {
+                            apkUrl = "https://github.com$picked"
                         }
                     }
                 }
@@ -290,7 +334,10 @@ object AppUpdateChecker {
         }
     }
 
-    fun parseReleaseJson(json: String): GitHubReleaseInfo? {
+    fun parseReleaseJson(
+        json: String,
+        preferBareApk: Boolean = !EditionConfig.HAS_DOWNLOADER
+    ): GitHubReleaseInfo? {
         return try {
             val map = moshi.adapter(Map::class.java).fromJson(json) as? Map<*, *> ?: return null
             val tagName = map["tag_name"]?.toString()?.trim().orEmpty()
@@ -301,16 +348,16 @@ object AppUpdateChecker {
             val htmlUrl = map["html_url"]?.toString()?.trim()
                 ?: "https://github.com/Hyouka-Oshibi/Quasar-Player/releases"
 
-            val assets = map["assets"] as? List<*>
-            val apkUrl = assets
+            val apkAssets = (map["assets"] as? List<*>)
                 ?.filterIsInstance<Map<*, *>>()
-                ?.firstOrNull { asset ->
-                    val name = asset["name"]?.toString()?.lowercase().orEmpty()
-                    name.endsWith(".apk")
+                ?.mapNotNull { asset ->
+                    val name = asset["name"]?.toString()?.trim().orEmpty()
+                    val url = asset["browser_download_url"]?.toString()?.trim().orEmpty()
+                    if (name.lowercase().endsWith(".apk") && url.isNotEmpty()) name to url else null
                 }
-                ?.get("browser_download_url")
-                ?.toString()
-                ?.trim()
+                .orEmpty()
+
+            val apkUrl = selectApkUrl(apkAssets, preferBareApk)
 
             GitHubReleaseInfo(
                 tagName = tagName,
@@ -322,6 +369,26 @@ object AppUpdateChecker {
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun selectApkUrl(apkAssets: List<Pair<String, String>>, preferBareApk: Boolean): String? {
+        if (apkAssets.isEmpty()) return null
+        val exactMatch = apkAssets.firstOrNull { (name, _) ->
+            val lower = name.lowercase()
+            val isBareAsset = lower.contains("-bare") || lower.contains("_bare")
+            isBareAsset == preferBareApk
+        }
+        return (exactMatch ?: apkAssets.first()).second
+    }
+
+    private fun selectApkHref(hrefs: List<String>, preferBareApk: Boolean): String? {
+        if (hrefs.isEmpty()) return null
+        val exactMatch = hrefs.firstOrNull { href ->
+            val file = href.substringAfterLast('/').lowercase()
+            val isBareAsset = file.contains("-bare") || file.contains("_bare")
+            isBareAsset == preferBareApk
+        }
+        return exactMatch ?: hrefs.first()
     }
 
     fun normalizeVersionDisplay(version: String): String {

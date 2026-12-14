@@ -8,7 +8,7 @@ class MetadataCleanerTest {
 
     @Test
     fun testCleanTitle_removesOfficialVideoTags() {
-        assertEquals("Never Gonna Give You Up", MetadataCleaner.cleanTitle("Never Gonna Give You Up (Official Music Video)"))
+        assertEquals("Sample Track", MetadataCleaner.cleanTitle("Sample Track (Official Music Video)"))
         assertEquals("Song Name", MetadataCleaner.cleanTitle("Song Name [Official Audio]"))
         assertEquals("Song Name", MetadataCleaner.cleanTitle("Song Name (Lyric Video)"))
         assertEquals("Song Name", MetadataCleaner.cleanTitle("Song Name (HD)"))

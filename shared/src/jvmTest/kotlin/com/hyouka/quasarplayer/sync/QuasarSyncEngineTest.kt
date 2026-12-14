@@ -49,8 +49,8 @@ class QuasarSyncEngineTest {
             artist = "Essbee",
             durationMs = 325_000L,
             sourceType = "YOUTUBE",
-            sourceId = "dQw4w9WgXcQ",
-            sourceUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            sourceId = "testVideo01",
+            sourceUrl = "https://www.youtube.com/watch?v=testVideo01"
         )
         val samplePlaylist = Playlist(
             name = "Late Night",

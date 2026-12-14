@@ -26,7 +26,8 @@ fun AppUpdateDialog(
     release: GitHubReleaseInfo,
     currentVersion: String,
     onDismiss: () -> Unit,
-    onSkipVersion: (() -> Unit)? = null
+    onSkipVersion: (() -> Unit)? = null,
+    dialogTitle: String? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -111,7 +112,7 @@ fun AppUpdateDialog(
         onDismissRequest = {
             if (!isDownloading) onDismiss()
         },
-        title = { Text("Update Available ($latestDisplay)") },
+        title = { Text(dialogTitle ?: "Update Available ($latestDisplay)") },
         text = {
             Column(
                 modifier = Modifier

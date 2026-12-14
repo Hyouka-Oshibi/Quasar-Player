@@ -19,7 +19,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.hyouka.quasarplayer.data.ImportTrackSlot
 import com.hyouka.quasarplayer.data.PlaylistShareCodec
 import com.hyouka.quasarplayer.data.Track
 import com.hyouka.quasarplayer.desktop.DesktopLibraryRepository
@@ -27,7 +26,9 @@ import com.hyouka.quasarplayer.sync.QuasarSyncEngine
 import com.hyouka.quasarplayer.sync.SyncCommandAction
 import com.hyouka.quasarplayer.sync.SyncPeer
 import com.hyouka.quasarplayer.sync.SyncRemoteLibrary
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun DesktopSyncPane(
@@ -55,6 +56,22 @@ fun DesktopSyncPane(
     var isLoadingLibrary by remember { mutableStateOf(false) }
     var libraryTab by remember { mutableStateOf(0) } // 0 = Songs, 1 = Playlists
     var libraryFilter by remember { mutableStateOf("") }
+    var alreadyInLibraryCodes by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(remoteLibrary, localTracks) {
+        val lib = remoteLibrary
+        if (lib == null) {
+            alreadyInLibraryCodes = emptySet()
+        } else {
+            alreadyInLibraryCodes = withContext(Dispatchers.IO) {
+                PlaylistShareCodec.findAlreadyDownloadedShareCodes(
+                    shareCodes = lib.tracks.map { it.shareCode },
+                    libraryTracks = localTracks,
+                    readPurl = { libraryRepository.readPurlFromTrack(it) }
+                )
+            }
+        }
+    }
 
     fun openPeerLibrary(peer: SyncPeer) {
         browsingPeer = peer
@@ -174,13 +191,7 @@ fun DesktopSyncPane(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 items(filteredSongs, key = { it.id }) { rt ->
-                                    val alreadyLocal = remember(rt.shareCode, localTracks) {
-                                        val decoded = PlaylistShareCodec.decodeTrack(rt.shareCode)
-                                        decoded != null && PlaylistShareCodec.matchSingleTrack(
-                                            decoded,
-                                            localTracks
-                                        ) { libraryRepository.readPurlFromTrack(it) } is ImportTrackSlot.Matched
-                                    }
+                                    val alreadyLocal = rt.shareCode in alreadyInLibraryCodes
 
                                     Surface(
                                         shape = QuasarShapes.Control,

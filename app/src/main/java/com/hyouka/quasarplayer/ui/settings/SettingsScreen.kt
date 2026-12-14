@@ -23,7 +23,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
-import com.yausername.youtubedl_android.YoutubeDL
+import com.hyouka.quasarplayer.EditionConfig
+import com.hyouka.quasarplayer.source.YtDlpUpdaterBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -65,6 +66,8 @@ fun SettingsScreen(
     var isCheckingAppUpdate by remember { mutableStateOf(false) }
     var updateStatusText by remember { mutableStateOf<String?>(null) }
     var availableRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
+    var isFetchingFullEdition by remember { mutableStateOf(false) }
+    var fullEditionRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
 
     var currentTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -80,12 +83,10 @@ fun SettingsScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            try {
-                ytdlpVersion = YoutubeDL.getInstance().version(context) ?: "Unknown"
-            } catch (e: Exception) {
-                ytdlpVersion = "Not initialized"
+    if (EditionConfig.HAS_DOWNLOADER) {
+        LaunchedEffect(Unit) {
+            withContext(Dispatchers.IO) {
+                ytdlpVersion = YtDlpUpdaterBridge.getVersion(context) ?: "Unknown"
             }
         }
     }
@@ -432,67 +433,112 @@ fun SettingsScreen(
             }
         }
 
-        // Update Downloader Button
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(text = "yt-dlp Downloader", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Current version: $ytdlpVersion",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Button(
-                    onClick = {
-                        scope.launch {
-                            isUpdatingDownloader = true
-                            withContext(Dispatchers.IO) {
-                                try {
-                                    val status = YoutubeDL.getInstance().updateYoutubeDL(
-                                        context,
-                                        YoutubeDL.UpdateChannel.STABLE
-                                    )
-                                    val newVer = YoutubeDL.getInstance().version(context) ?: "Unknown"
-                                    withContext(Dispatchers.Main) {
-                                        ytdlpVersion = newVer
-                                        Toast.makeText(
-                                            context,
-                                            "yt-dlp updated: ${status?.name ?: "Done"}",
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                    }
-                                } catch (e: Exception) {
-                                    withContext(Dispatchers.Main) {
-                                        Toast.makeText(
-                                            context,
-                                            "Update failed: ${e.message}",
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                    }
-                                } finally {
-                                    withContext(Dispatchers.Main) {
-                                        isUpdatingDownloader = false
+        // Downloader Card: yt-dlp updater on Full edition, or optional Full Edition installer on Bare edition
+        if (EditionConfig.HAS_DOWNLOADER) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(text = "yt-dlp Downloader", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Current version: $ytdlpVersion",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                isUpdatingDownloader = true
+                                withContext(Dispatchers.IO) {
+                                    try {
+                                        val statusName = YtDlpUpdaterBridge.update(context)
+                                        val newVer = YtDlpUpdaterBridge.getVersion(context) ?: "Unknown"
+                                        withContext(Dispatchers.Main) {
+                                            ytdlpVersion = newVer
+                                            Toast.makeText(
+                                                context,
+                                                "yt-dlp updated: ${statusName ?: "Done"}",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    } catch (e: Exception) {
+                                        withContext(Dispatchers.Main) {
+                                            Toast.makeText(
+                                                context,
+                                                "Update failed: ${e.message}",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    } finally {
+                                        withContext(Dispatchers.Main) {
+                                            isUpdatingDownloader = false
+                                        }
                                     }
                                 }
                             }
+                        },
+                        enabled = !isUpdatingDownloader,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isUpdatingDownloader) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Updating yt-dlp...")
+                        } else {
+                            Icon(Icons.Default.SystemUpdate, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Update Downloader")
                         }
-                    },
-                    enabled = !isUpdatingDownloader,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (isUpdatingDownloader) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Updating yt-dlp...")
-                    } else {
-                        Icon(Icons.Default.SystemUpdate, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Update Downloader")
+                    }
+                }
+            }
+        } else {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(text = "Online Downloader (Optional)", style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "You are using the lightweight offline Bare edition (no yt-dlp bundled). Install the Full edition in-place to enable online search and yt-dlp downloads while keeping your library and playlists.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                isFetchingFullEdition = true
+                                val res = AppUpdateChecker.fetchEditionRelease(preferBareApk = false)
+                                isFetchingFullEdition = false
+                                res.onSuccess { rel ->
+                                    fullEditionRelease = rel
+                                }.onFailure { err ->
+                                    Toast.makeText(
+                                        context,
+                                        err.message ?: "Could not fetch Full edition release",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        },
+                        enabled = !isFetchingFullEdition,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isFetchingFullEdition) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Checking GitHub Releases...")
+                        } else {
+                            Icon(Icons.Default.SystemUpdate, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Install Full Edition (with yt-dlp)")
+                        }
                     }
                 }
             }
@@ -503,8 +549,9 @@ fun SettingsScreen(
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(text = "Quasar Player", style = MaterialTheme.typography.titleMedium)
                 Spacer(modifier = Modifier.height(4.dp))
+                val editionSuffix = if (EditionConfig.HAS_DOWNLOADER) "" else " (Bare)"
                 Text(
-                    text = "Current version: ${AppUpdateChecker.normalizeVersionDisplay(appVersion)}",
+                    text = "Current version: ${AppUpdateChecker.normalizeVersionDisplay(appVersion)}$editionSuffix",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -569,6 +616,16 @@ fun SettingsScreen(
             release = release,
             currentVersion = appVersion,
             onDismiss = { availableRelease = null }
+        )
+    }
+
+    // Bare -> Full Edition in-place installer dialog
+    fullEditionRelease?.let { release ->
+        AppUpdateDialog(
+            release = release,
+            currentVersion = appVersion,
+            onDismiss = { fullEditionRelease = null },
+            dialogTitle = "Install Full Edition (${AppUpdateChecker.normalizeVersionDisplay(release.tagName)})"
         )
     }
 }

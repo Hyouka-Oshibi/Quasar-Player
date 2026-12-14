@@ -23,7 +23,7 @@ class PlaylistShareCodecTest {
         val tracks = listOf(
             Track(
                 id = "a1",
-                uri = "file:///Music/QuasarPlayer/Song One [dQw4w9WgXcQ].opus",
+                uri = "file:///Music/QuasarPlayer/Song One [testVideo01].opus",
                 title = "Song One",
                 artist = "Artist A",
                 durationMs = 212_000L
@@ -63,7 +63,7 @@ class PlaylistShareCodecTest {
         assertNotNull(decoded)
         assertEquals("Late Night | Mix", decoded!!.name)
         assertEquals(4, decoded.items.size)
-        assertEquals(SharedTrackItem.YouTube("dQw4w9WgXcQ"), decoded.items[0])
+        assertEquals(SharedTrackItem.YouTube("testVideo01"), decoded.items[0])
         assertEquals(SharedTrackItem.SoundCloudId("1234567890"), decoded.items[1])
         assertEquals(
             SharedTrackItem.DirectUrl("https://soundcloud.com/artist/secret-track/s-AbCdE"),
@@ -101,7 +101,7 @@ class PlaylistShareCodecTest {
             // Existing YouTube track with different title but same video ID
             Track(
                 id = "lib_yt",
-                uri = "file:///Music/QuasarPlayer/Renamed Song [dQw4w9WgXcQ].opus",
+                uri = "file:///Music/QuasarPlayer/Renamed Song [testVideo01].opus",
                 title = "Renamed Song",
                 artist = "Rick",
                 durationMs = 212_000L
@@ -128,7 +128,7 @@ class PlaylistShareCodecTest {
             PlaylistShareCodec.encode(
                 "Shared",
                 listOf(
-                    Track("t1", "file:///a [dQw4w9WgXcQ].opus", "Orig", "Rick", 212_000L),
+                    Track("t1", "file:///a [testVideo01].opus", "Orig", "Rick", 212_000L),
                     Track("t2", "file:///b [1234567890].opus", "SC", "DJ", 180_000L),
                     Track("t3", "file:///c [9bZkp7q19f0].opus", "Missing YT", "Psy", 252_000L),
                     Track("t4", "file:///d.mp3", "Home Recording", "Me", 150_000L),
@@ -170,7 +170,7 @@ class PlaylistShareCodecTest {
         val tracks = listOf(
             Track(
                 id = "a1",
-                uri = "file:///Music/QuasarPlayer/Song One [dQw4w9WgXcQ].opus",
+                uri = "file:///Music/QuasarPlayer/Song One [testVideo01].opus",
                 title = "Song One",
                 artist = "Artist A",
                 durationMs = 212_000L
@@ -219,8 +219,8 @@ class PlaylistShareCodecTest {
     fun encodeAndDecodeTrack_qtr1RoundTripAndOverlapMatch() {
         val ytTrack = Track(
             id = "t_yt",
-            uri = "file:///Music/QuasarPlayer/Never Gonna [dQw4w9WgXcQ].opus",
-            title = "Never Gonna",
+            uri = "file:///Music/QuasarPlayer/Sample Track [testVideo01].opus",
+            title = "Sample Track",
             artist = "Rick",
             durationMs = 212_000L
         )
@@ -231,12 +231,12 @@ class PlaylistShareCodecTest {
         val shareMsg = PlaylistShareCodec.formatTrackShareMessage(ytTrack, encoded.code)
         val decoded = PlaylistShareCodec.decodeTrack("Check this out:\n$shareMsg")
         assertNotNull(decoded)
-        assertEquals("Never Gonna", decoded!!.title)
-        assertEquals(SharedTrackItem.YouTube("dQw4w9WgXcQ"), decoded.item)
+        assertEquals("Sample Track", decoded!!.title)
+        assertEquals(SharedTrackItem.YouTube("testVideo01"), decoded.item)
 
         // Overlap match against renamed copy in receiver's library
         val receiverLibrary = listOf(
-            Track("receiver_id", "file:///Music/QuasarPlayer/Different Title [dQw4w9WgXcQ].opus", "Different Title", "Rick", 212_000L)
+            Track("receiver_id", "file:///Music/QuasarPlayer/Different Title [testVideo01].opus", "Different Title", "Rick", 212_000L)
         )
         val matchedSlot = PlaylistShareCodec.matchSingleTrack(decoded, receiverLibrary)
         assertTrue(matchedSlot is ImportTrackSlot.Matched)

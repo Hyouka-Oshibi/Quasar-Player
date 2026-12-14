@@ -125,8 +125,8 @@ fun DesktopSearchPane(
     }
 
     Column(modifier = modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        // Missing tools quick setup banner
-        if (!toolStatus.hasYtDlp || !toolStatus.hasFfmpeg) {
+        // Missing audio engine banner (only if ffmpeg is missing while Search is open)
+        if (!toolStatus.hasFfmpeg) {
             Card(
                 shape = QuasarShapes.Control,
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
@@ -140,12 +140,12 @@ fun DesktopSearchPane(
                         Icon(Icons.Default.Build, contentDescription = null)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "Setup yt-dlp & ffmpeg for downloading and audio playback",
+                                "Install ffmpeg for audio conversion & playback",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                toolStatus.installMessage ?: "Search works immediately; click Install to download the official binaries once.",
+                                toolStatus.installMessage ?: "Click Install to download the official ffmpeg binary.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -153,17 +153,17 @@ fun DesktopSearchPane(
                             shape = QuasarShapes.Control,
                             onClick = {
                                 scope.launch {
-                                    val res = toolManager.installAllMissing()
+                                    val res = toolManager.installFfmpeg()
                                     if (res.isSuccess) {
-                                        onShowMessage("yt-dlp & ffmpeg installed!")
+                                        onShowMessage("ffmpeg installed!")
                                     } else {
-                                        onShowMessage("Tool setup failed: ${res.exceptionOrNull()?.message}")
+                                        onShowMessage("ffmpeg setup failed: ${res.exceptionOrNull()?.message}")
                                     }
                                 }
                             },
                             enabled = !toolStatus.isInstalling
                         ) {
-                            Text(if (toolStatus.isInstalling) "Installing..." else "Install Tools")
+                            Text(if (toolStatus.isInstalling) "Installing..." else "Install ffmpeg")
                         }
                     }
                     if (toolStatus.isInstalling) {
@@ -178,42 +178,7 @@ fun DesktopSearchPane(
             }
         }
 
-        // Source selector chips
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilterChip(
-                selected = selectedSource == SourceType.YOUTUBE,
-                onClick = {
-                    selectedSource = SourceType.YOUTUBE
-                    libraryRepository.savedSelectedSource = SourceType.YOUTUBE
-                    if (query.isNotBlank()) executeSearch()
-                },
-                shape = QuasarShapes.Control,
-                label = { Text("YouTube") },
-                leadingIcon = if (selectedSource == SourceType.YOUTUBE) {
-                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                } else null
-            )
-            FilterChip(
-                selected = selectedSource == SourceType.SOUNDCLOUD,
-                onClick = {
-                    selectedSource = SourceType.SOUNDCLOUD
-                    libraryRepository.savedSelectedSource = SourceType.SOUNDCLOUD
-                    if (query.isNotBlank()) executeSearch()
-                },
-                shape = QuasarShapes.Control,
-                label = { Text("SoundCloud") },
-                leadingIcon = if (selectedSource == SourceType.SOUNDCLOUD) {
-                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                } else null
-            )
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        // Search box
+        // Search box (platform-neutral; direct links & playlists auto-detected in backend)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -224,7 +189,7 @@ fun DesktopSearchPane(
                     query = it
                     libraryRepository.savedSearchQuery = it
                 },
-                placeholder = { Text("Search online, paste URL, or paste QPL2/QTR1 code...") },
+                placeholder = { Text("Search, link or code") },
                 singleLine = true,
                 shape = QuasarShapes.Control,
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
@@ -290,12 +255,7 @@ fun DesktopSearchPane(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null)
                     Column(modifier = Modifier.weight(1f)) {
-                        val label = when (detectedExternalPlaylist.platform) {
-                            com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.YOUTUBE -> "YouTube Playlist"
-                            com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SOUNDCLOUD -> "SoundCloud Playlist"
-                            com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SPOTIFY -> "Spotify Playlist"
-                        }
-                        Text("$label Detected", fontWeight = FontWeight.SemiBold)
+                        Text("Playlist Detected", fontWeight = FontWeight.SemiBold)
                         Text("Import & download missing tracks", style = MaterialTheme.typography.bodySmall)
                     }
                     Button(shape = QuasarShapes.Control, onClick = { onOpenImportPlaylist(detectedExternalPlaylist.url) }) { Text("Import") }
@@ -368,7 +328,7 @@ fun DesktopSearchPane(
         if (results.isEmpty() && !isSearching) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    "Search YouTube or SoundCloud, or paste a direct link.",
+                    "Search music, or paste a direct media link or share code.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

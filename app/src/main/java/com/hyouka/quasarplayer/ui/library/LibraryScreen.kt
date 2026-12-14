@@ -189,9 +189,15 @@ fun LibraryScreen(
     }
 
     val fetchExternalPlaylistLink: (ExternalPlaylistLink, String?) -> Unit = { link, overrideName ->
-        if (!isFetchingExternalPlaylist) {
+        if (!com.hyouka.quasarplayer.EditionConfig.HAS_DOWNLOADER) {
+            Toast.makeText(
+                context,
+                "External playlist links require the Full edition (Settings → Online Downloader)",
+                Toast.LENGTH_LONG
+            ).show()
+        } else if (!isFetchingExternalPlaylist) {
             isFetchingExternalPlaylist = true
-            Toast.makeText(context, "Loading ${link.platform.name.lowercase().replaceFirstChar { it.uppercase() }} playlist...", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Loading playlist...", Toast.LENGTH_SHORT).show()
             scope.launch(Dispatchers.IO) {
                 val res = sourceExtractor.extractExternalPlaylist(link)
                 withContext(Dispatchers.Main) {
@@ -428,10 +434,7 @@ fun LibraryScreen(
     }
 
     val filteredAndSortedTracks = remember(tracks, searchQuery, sortMode, sortAscending) {
-        val filtered = if (searchQuery.isBlank()) tracks else tracks.filter {
-            it.title.contains(searchQuery, ignoreCase = true) ||
-            (it.artist?.contains(searchQuery, ignoreCase = true) == true)
-        }
+        val filtered = PlaylistShareCodec.filterLibraryTracks(tracks, searchQuery)
         when (sortMode) {
             SortMode.DATE_ADDED -> {
                 if (sortAscending) filtered.sortedBy { it.lastModified }
@@ -565,7 +568,7 @@ fun LibraryScreen(
                 libraryRepository.savedSearchQuery = newQuery
             },
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Search or code") },
+            placeholder = { Text("Search, link or code") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
@@ -1002,11 +1005,7 @@ fun LibraryScreen(
             mutableStateOf(false)
         }
         val displayedPlaylistTracks = remember(playlistTracks, playlistSearchQuery) {
-            if (playlistSearchQuery.isBlank()) playlistTracks
-            else playlistTracks.filter {
-                it.title.contains(playlistSearchQuery, ignoreCase = true) ||
-                    (it.artist?.contains(playlistSearchQuery, ignoreCase = true) == true)
-            }
+            PlaylistShareCodec.filterLibraryTracks(playlistTracks, playlistSearchQuery)
         }
 
         val totalDurationMs = playlistTracks.sumOf { it.durationMs }
@@ -2266,7 +2265,7 @@ fun LibraryScreen(
                                     fetchExternalPlaylistLink(extLink, typedName.ifEmpty { null })
                                 }
                                 else -> {
-                                    clipboardError = "No valid Quasar code or YouTube/SoundCloud/Spotify playlist link in clipboard"
+                                    clipboardError = "No valid Quasar share code or playlist link in clipboard"
                                 }
                             }
                         },

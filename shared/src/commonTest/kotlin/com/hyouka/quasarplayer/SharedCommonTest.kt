@@ -18,20 +18,20 @@ class SharedCommonTest {
     fun shareCodecRoundTripWorksOnAllPlatforms() {
         val track = Track(
             id = "abc123456789",
-            uri = "/music/Sample Song [dQw4w9WgXcQ].m4a",
+            uri = "/music/Sample Song [testVideo01].m4a",
             title = "Sample Song",
             artist = "Artist",
             durationMs = 212_000L,
             sourceType = "YOUTUBE",
-            sourceId = "dQw4w9WgXcQ",
-            sourceUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+            sourceId = "testVideo01",
+            sourceUrl = "https://www.youtube.com/watch?v=testVideo01"
         )
         val encodedTrack = PlaylistShareCodec.encodeTrack(track)
         assertTrue(encodedTrack.isDownloadable)
         val decodedTrack = PlaylistShareCodec.decodeTrack(encodedTrack.code)
         assertNotNull(decodedTrack)
         assertEquals("Sample Song", decodedTrack.title)
-        assertEquals(SharedTrackItem.YouTube("dQw4w9WgXcQ"), decodedTrack.item)
+        assertEquals(SharedTrackItem.YouTube("testVideo01"), decodedTrack.item)
 
         val encodedPl = PlaylistShareCodec.encode(
             playlistName = "Club Mix",
@@ -60,7 +60,7 @@ class SharedCommonTest {
     @Test
     fun metadataCleanerCleansTitles() {
         assertEquals("Rick Astley", MetadataCleaner.cleanChannelName("Rick Astley - Topic"))
-        assertEquals("Never Gonna Give You Up", MetadataCleaner.cleanTitle("Never Gonna Give You Up (Official Music Video)"))
+        assertEquals("Sample Track", MetadataCleaner.cleanTitle("Sample Track (Official Music Video)"))
     }
 
     @Test
@@ -149,11 +149,11 @@ class SharedCommonTest {
         // Single video or auto-mix radio should NOT trigger playlist import
         assertEquals(
             null,
-            com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+            com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl("https://www.youtube.com/watch?v=testVideo01")
         )
         assertEquals(
             null,
-            com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ")
+            com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl("https://www.youtube.com/watch?v=testVideo01&list=RDtestVideo01")
         )
 
         val scPl = com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl(
@@ -163,12 +163,12 @@ class SharedCommonTest {
         assertEquals(com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SOUNDCLOUD, scPl.platform)
 
         val spPl = com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl(
-            "https://open.spotify.com/intl-en/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abc"
+            "https://open.spotify.com/intl-en/playlist/testPl0000000000000001?si=abc"
         )
         assertNotNull(spPl)
         assertEquals(com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SPOTIFY, spPl.platform)
         assertEquals("playlist", spPl.spotifyType)
-        assertEquals("37i9dQZF1DXcBWIGoYBM5M", spPl.spotifyId)
+        assertEquals("testPl0000000000000001", spPl.spotifyId)
 
         val sampleEmbed = """
             <html><body><script id="__NEXT_DATA__" type="application/json">
@@ -227,9 +227,9 @@ class SharedCommonTest {
         val library = listOf(
             // Downloaded via app: stored fields + filename bracket.
             Track(
-                id = "t1", uri = "/music/Stored Song [dQw4w9WgXcQ].opus", title = "Stored Song",
-                sourceType = "YOUTUBE", sourceId = "dQw4w9WgXcQ",
-                sourceUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+                id = "t1", uri = "/music/Stored Song [testVideo01].opus", title = "Stored Song",
+                sourceType = "YOUTUBE", sourceId = "testVideo01",
+                sourceUrl = "https://www.youtube.com/watch?v=testVideo01"
             ),
             // Index lost (e.g. cleared app data): only the filename bracket identifies it.
             Track(id = "t2", uri = "/music/Filename Only [aqz-KE-bpKQ].opus", title = "Filename Only"),
@@ -252,13 +252,13 @@ class SharedCommonTest {
         )
         val keys = PlaylistShareCodec.downloadedSourceKeys(library)
 
-        assertTrue(PlaylistShareCodec.isAlreadyDownloaded(ytResult("dQw4w9WgXcQ"), keys))
+        assertTrue(PlaylistShareCodec.isAlreadyDownloaded(ytResult("testVideo01"), keys))
         assertTrue(PlaylistShareCodec.isAlreadyDownloaded(ytResult("aqz-KE-bpKQ"), keys))
         assertTrue(PlaylistShareCodec.isAlreadyDownloaded(ytResult("jNQXAC9IVRw"), keys))
         // Canonical id only in the webpage URL (short link), not in SearchResult.id.
         assertTrue(
             PlaylistShareCodec.isAlreadyDownloaded(
-                ytResult(id = "whatever0", url = "https://youtu.be/dQw4w9WgXcQ"), keys
+                ytResult(id = "whatever0", url = "https://youtu.be/testVideo01"), keys
             )
         )
         assertTrue(
@@ -288,6 +288,85 @@ class SharedCommonTest {
                 scResult("555555555", "https://soundcloud.com/someone/other-track"), keys
             )
         )
-        assertFalse(PlaylistShareCodec.isAlreadyDownloaded(ytResult("dQw4w9WgXcQ"), emptySet()))
+        assertFalse(PlaylistShareCodec.isAlreadyDownloaded(ytResult("testVideo01"), emptySet()))
+    }
+
+    @Test
+    fun batchSyncedLibraryDownloadedDetectionMatchesIdsUrlsAndLocalTracks() {
+        val localLibrary = listOf(
+            Track(
+                id = "t1",
+                uri = "/music/Sample Track [testVideo01].opus",
+                title = "Sample Track",
+                artist = "Rick",
+                durationMs = 212_000L
+            ),
+            Track(
+                id = "t2",
+                uri = "/music/SC Song [987654321].opus",
+                title = "SC Song",
+                artist = "DJ",
+                durationMs = 180_000L,
+                sourceType = "SOUNDCLOUD",
+                sourceUrl = "https://soundcloud.com/dj/sc-song"
+            ),
+            Track(
+                id = "t3",
+                uri = "/music/Local Rip.mp3",
+                title = "Local Rip",
+                artist = "Indie Band",
+                durationMs = 200_000L
+            )
+        )
+
+        val ytCode = PlaylistShareCodec.encodeTrack(
+            Track(id = "r1", uri = "/pc/a.opus", title = "Sample Track", artist = "Rick", durationMs = 212_000L, sourceType = "YOUTUBE", sourceId = "testVideo01")
+        ).code
+        val scCode = PlaylistShareCodec.encodeTrack(
+            Track(id = "r2", uri = "/pc/b.opus", title = "SC Song", artist = "DJ", durationMs = 180_000L, sourceType = "SOUNDCLOUD", sourceId = "987654321")
+        ).code
+        val localCode = PlaylistShareCodec.encodeTrack(
+            Track(id = "r3", uri = "/pc/c.mp3", title = "Local Rip", artist = "Indie Band", durationMs = 201_000L)
+        ).code
+        val missingCode = PlaylistShareCodec.encodeTrack(
+            Track(id = "r4", uri = "/pc/d.opus", title = "Not Downloaded", artist = "Other", durationMs = 150_000L, sourceType = "YOUTUBE", sourceId = "ZZZZZZZZZZZ")
+        ).code
+
+        val matched = PlaylistShareCodec.findAlreadyDownloadedShareCodes(
+            shareCodes = listOf(ytCode, scCode, localCode, missingCode),
+            libraryTracks = localLibrary
+        )
+
+        assertTrue(ytCode in matched)
+        assertTrue(scCode in matched)
+        assertTrue(localCode in matched)
+        assertFalse(missingCode in matched)
+    }
+
+    @Test
+    fun filterLibraryTracksFindsSongsByTitleArtistAndDirectLink() {
+        val t1 = Track(
+            id = "t1",
+            uri = "/music/Midnight Drive [testVideo01].opus",
+            title = "Midnight Drive",
+            artist = "Synth Artist",
+            durationMs = 212_000L
+        )
+        val t2 = Track(
+            id = "t2",
+            uri = "/music/Cloud Wave [987654321].opus",
+            title = "Cloud Wave",
+            artist = "Indie DJ",
+            durationMs = 180_000L,
+            sourceType = "SOUNDCLOUD",
+            sourceUrl = "https://soundcloud.com/indie-dj/cloud-wave"
+        )
+        val library = listOf(t1, t2)
+
+        assertEquals(listOf(t1), PlaylistShareCodec.filterLibraryTracks(library, "midnight"))
+        assertEquals(listOf(t1), PlaylistShareCodec.filterLibraryTracks(library, "https://youtu.be/testVideo01?si=xyz"))
+        assertEquals(listOf(t1), PlaylistShareCodec.filterLibraryTracks(library, "https://www.youtube.com/watch?v=testVideo01&t=42"))
+        assertEquals(listOf(t2), PlaylistShareCodec.filterLibraryTracks(library, "https://soundcloud.com/indie-dj/cloud-wave?utm_source=x"))
+        assertTrue(PlaylistShareCodec.filterLibraryTracks(library, "https://youtu.be/ZZZZZZZZZZZ").isEmpty())
     }
 }
