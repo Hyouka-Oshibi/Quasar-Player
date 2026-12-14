@@ -293,6 +293,7 @@ jobs:
             - Improved Desktop ffmpeg & yt-dlp updaters to check versions before downloading and cleanly pause playback while replacing ffmpeg
             - Added "In Library" badges to Android and iOS LAN Sync peer libraries and sped up Desktop sync matching
             - Unified the "Search, link or code" bar across Library and Search with offline link lookup in Library
+            - Improved Windows .msi installer to detect existing installations and perform clean in-place updates with automatic relaunch
           files: release-artifacts/*
           draft: false
           generate_release_notes: false

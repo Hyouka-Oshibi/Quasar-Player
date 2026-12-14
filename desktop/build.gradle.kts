@@ -111,7 +111,7 @@ compose.desktop {
     }
 }
 
-// Patch Quasar cosmic installer bitmaps (QuasarDialog.bmp & QuasarBanner.bmp) directly into Windows MSI
+// Patch Quasar cosmic installer bitmaps and upgrade-aware MSI flow directly into Windows MSI
 tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask>().configureEach {
     if (name.contains("Msi", ignoreCase = true)) {
         val wixSrcDir = project.file("wix-resources")

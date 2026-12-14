@@ -117,4 +117,44 @@ class DesktopLibraryAndUpdateTest {
         assertFalse(fakeYtDlp.exists())
         assertFalse(manager.status.value.isYtDlpManaged)
     }
+
+    @Test
+    fun windowsUpdateContextNormalizesInstallDirAndBuildsSilentUpgradeScript() {
+        assertEquals(
+            "C:\\Users\\Hyouka\\AppData\\Local\\Quasar Player",
+            DesktopUpdateChecker.normalizeWindowsDirPath("  \"C:\\Users\\Hyouka\\AppData\\Local\\Quasar Player\\\"  ")
+        )
+        assertEquals("C:\\", DesktopUpdateChecker.normalizeWindowsDirPath("C:\\"))
+        assertNull(DesktopUpdateChecker.normalizeWindowsDirPath("   "))
+
+        val fromJpackage = DesktopUpdateChecker.detectWindowsInstallContext(
+            jpackageAppPath = "D:\\Apps\\Quasar Player\\Quasar Player.exe",
+            localAppData = null,
+            registryLookup = { null }
+        )
+        assertEquals("D:\\Apps\\Quasar Player", fromJpackage.installDir)
+        assertEquals("D:\\Apps\\Quasar Player\\Quasar Player.exe", fromJpackage.executablePath)
+
+        val fromRegistry = DesktopUpdateChecker.detectWindowsInstallContext(
+            jpackageAppPath = null,
+            localAppData = null,
+            registryLookup = { "E:\\Music\\Quasar Player\\" }
+        )
+        assertEquals("E:\\Music\\Quasar Player", fromRegistry.installDir)
+        assertEquals("E:\\Music\\Quasar Player\\Quasar Player.exe", fromRegistry.executablePath)
+
+        val script = DesktopUpdateChecker.buildWindowsMsiUpdaterScript(
+            msiPath = "C:\\Users\\O'Brien\\.quasarplayer\\updates\\QuasarPlayer-0.10.7-windows-x64.msi",
+            appPid = 4242L,
+            installDir = "D:\\Apps\\O'Brien's Quasar\\",
+            executablePath = "D:\\Apps\\O'Brien's Quasar\\Quasar Player.exe"
+        )
+        assertTrue(script.contains("\$appPid = 4242"))
+        assertTrue(script.contains("C:\\Users\\O''Brien\\.quasarplayer\\updates\\QuasarPlayer-0.10.7-windows-x64.msi"))
+        assertTrue(script.contains("D:\\Apps\\O''Brien''s Quasar"))
+        assertTrue(script.contains("'/qb!'"))
+        assertTrue(script.contains("'QUASAR_APP_UPDATE=1'"))
+        assertTrue(script.contains("INSTALLDIR="))
+        assertTrue(script.contains("WaitForExit(15000)"))
+    }
 }

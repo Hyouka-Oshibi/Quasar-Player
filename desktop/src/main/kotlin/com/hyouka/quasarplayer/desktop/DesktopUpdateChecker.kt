@@ -271,6 +271,170 @@ object DesktopUpdateChecker {
         }
     }
 
+    internal data class WindowsInstallContext(
+        val installDir: String?,
+        val executablePath: String?
+    )
+
+    internal fun normalizeWindowsDirPath(rawPath: String?): String? {
+        val cleaned = rawPath?.trim()?.trim('"')?.trim() ?: return null
+        if (cleaned.isEmpty()) return null
+        // Preserve drive roots like "C:\" while stripping trailing separators from normal directories
+        // so msiexec INSTALLDIR="..." never treats a trailing backslash as an escaped quote.
+        if (cleaned.length <= 3 && cleaned.endsWith(":\\")) return cleaned
+        val trimmed = cleaned.trimEnd('\\', '/')
+        return if (trimmed.length == 2 && trimmed[1] == ':') "$trimmed\\" else trimmed.takeIf { it.isNotEmpty() }
+    }
+
+    internal fun escapePowerShellSingleQuoted(value: String): String = value.replace("'", "''")
+
+    internal fun detectWindowsInstallContext(
+        jpackageAppPath: String? = System.getProperty("jpackage.app-path"),
+        localAppData: String? = System.getenv("LOCALAPPDATA"),
+        registryLookup: () -> String? = ::queryWindowsInstalledDirFromRegistry
+    ): WindowsInstallContext {
+        val cleanedExe = jpackageAppPath?.trim()?.trim('"')?.takeIf { it.isNotEmpty() }
+        if (cleanedExe != null) {
+            val exeFile = File(cleanedExe)
+            val parentDir = normalizeWindowsDirPath(exeFile.parent)
+            if (parentDir != null) {
+                return WindowsInstallContext(installDir = parentDir, executablePath = cleanedExe)
+            }
+        }
+
+        val regDir = normalizeWindowsDirPath(registryLookup())
+        if (regDir != null) {
+            val exeCandidate = File(regDir, "Quasar Player.exe")
+            return WindowsInstallContext(
+                installDir = regDir,
+                executablePath = exeCandidate.takeIf { it.exists() }?.absolutePath
+                    ?: "$regDir\\Quasar Player.exe"
+            )
+        }
+
+        val defaultDir = localAppData?.takeIf { it.isNotBlank() }?.let {
+            normalizeWindowsDirPath(File(it, "Quasar Player").absolutePath)
+        }
+        if (defaultDir != null) {
+            val defaultExe = File(defaultDir, "Quasar Player.exe")
+            if (defaultExe.exists()) {
+                return WindowsInstallContext(installDir = defaultDir, executablePath = defaultExe.absolutePath)
+            }
+        }
+
+        return WindowsInstallContext(installDir = null, executablePath = null)
+    }
+
+    private fun queryWindowsInstalledDirFromRegistry(): String? {
+        // 1. Fast path: version-independent key written by Quasar Player MSI
+        queryRegValue("HKCU\\Software\\Hyouka-Oshibi\\Quasar Player", "InstallDir")?.let { return it }
+
+        // 2. Fallback for older Quasar Player MSI releases (e.g. 0.10.5/0.10.6): check HKCU Uninstall entries
+        return try {
+            val ps = ProcessBuilder(
+                "powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
+                "Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | " +
+                    "Where-Object { \$_.DisplayName -eq 'Quasar Player' -and \$_.InstallLocation } | " +
+                    "Select-Object -First 1 -ExpandProperty InstallLocation"
+            ).redirectErrorStream(true).start()
+            val out = ps.inputStream.bufferedReader().readText().trim()
+            if (ps.waitFor(5, TimeUnit.SECONDS) && ps.exitValue() == 0 && out.isNotBlank()) out else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun queryRegValue(keyPath: String, valueName: String): String? {
+        return try {
+            val proc = ProcessBuilder("reg", "query", keyPath, "/v", valueName)
+                .redirectErrorStream(true)
+                .start()
+            val output = proc.inputStream.bufferedReader().readText()
+            if (!proc.waitFor(5, TimeUnit.SECONDS) || proc.exitValue() != 0) return null
+            val regex = Regex("""(?i)\b${Regex.escape(valueName)}\s+REG_(?:EXPAND_)?SZ\s+(.+)$""", RegexOption.MULTILINE)
+            regex.find(output)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun buildWindowsMsiUpdaterScript(
+        msiPath: String,
+        appPid: Long,
+        installDir: String?,
+        executablePath: String?
+    ): String {
+        val safeMsi = escapePowerShellSingleQuoted(msiPath)
+        val safeDir = escapePowerShellSingleQuoted(normalizeWindowsDirPath(installDir).orEmpty())
+        val safeExe = escapePowerShellSingleQuoted(executablePath.orEmpty())
+        return buildString {
+            appendLine("\$ErrorActionPreference = 'SilentlyContinue'")
+            appendLine("\$appPid = $appPid")
+            appendLine("\$msiPath = '$safeMsi'")
+            appendLine("\$installDir = '$safeDir'")
+            appendLine("\$exePath = '$safeExe'")
+            appendLine("if (\$appPid -gt 0) {")
+            appendLine("    try {")
+            appendLine("        \$proc = Get-Process -Id \$appPid -ErrorAction SilentlyContinue")
+            appendLine("        if (\$proc) { \$proc.WaitForExit(15000) | Out-Null }")
+            appendLine("    } catch {}")
+            appendLine("}")
+            appendLine("Start-Sleep -Milliseconds 400")
+            appendLine("\$msiArgs = @('/i', \"`\"\$msiPath`\"\", '/qb!', 'QUASAR_APP_UPDATE=1')")
+            appendLine("if (\$installDir) {")
+            appendLine("    \$msiArgs += \"INSTALLDIR=`\"\$installDir`\"\"")
+            appendLine("}")
+            appendLine("\$msiProc = Start-Process -FilePath 'msiexec.exe' -ArgumentList \$msiArgs -PassThru -Wait")
+            appendLine("if (\$msiProc -and (\$msiProc.ExitCode -eq 0 -or \$msiProc.ExitCode -eq 3010)) {")
+            appendLine("    \$launchExe = \$exePath")
+            appendLine("    if (-not \$launchExe -and \$installDir) {")
+            appendLine("        \$launchExe = Join-Path \$installDir 'Quasar Player.exe'")
+            appendLine("    }")
+            appendLine("    if (-not \$launchExe -or -not (Test-Path -LiteralPath \$launchExe)) {")
+            appendLine("        \$defaultExe = Join-Path \$env:LOCALAPPDATA 'Quasar Player\\Quasar Player.exe'")
+            appendLine("        if (Test-Path -LiteralPath \$defaultExe) { \$launchExe = \$defaultExe }")
+            appendLine("    }")
+            appendLine("    if (\$launchExe -and (Test-Path -LiteralPath \$launchExe)) {")
+            appendLine("        Start-Process -FilePath \$launchExe")
+            appendLine("    }")
+            appendLine("}")
+            appendLine("Remove-Item -LiteralPath \$MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue")
+        }
+    }
+
+    private fun launchWindowsMsiUpdate(file: File) {
+        val ctx = detectWindowsInstallContext()
+        val pid = try {
+            ProcessHandle.current().pid()
+        } catch (_: Exception) {
+            0L
+        }
+        val scriptContent = buildWindowsMsiUpdaterScript(
+            msiPath = file.absolutePath,
+            appPid = pid,
+            installDir = ctx.installDir,
+            executablePath = ctx.executablePath
+        )
+        try {
+            val updatesDir = File(quasarDataDir(), "updates").apply { mkdirs() }
+            val scriptFile = File(updatesDir, "apply-update-$pid.ps1")
+            // UTF-8 BOM ensures Windows PowerShell 5.1 reads non-ASCII user paths accurately
+            scriptFile.writeBytes("\uFEFF$scriptContent".toByteArray(Charsets.UTF_8))
+            ProcessBuilder(
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle", "Hidden",
+                "-ExecutionPolicy", "Bypass",
+                "-File", scriptFile.absolutePath
+            ).start()
+        } catch (_: Exception) {
+            val fallbackArgs = mutableListOf("msiexec", "/i", file.absolutePath, "/qb!", "QUASAR_APP_UPDATE=1")
+            ctx.installDir?.let { fallbackArgs.add("INSTALLDIR=$it") }
+            ProcessBuilder(fallbackArgs).start()
+        }
+    }
+
     /**
      * Launches the downloaded installer natively. Returns `true` if the running app should
      * exit immediately so the installer can replace files cleanly (Windows MSI/EXE).
@@ -280,7 +444,7 @@ object DesktopUpdateChecker {
             val os = System.getProperty("os.name").orEmpty().lowercase()
             when {
                 os.contains("win") && file.name.endsWith(".msi", ignoreCase = true) -> {
-                    ProcessBuilder("msiexec", "/i", file.absolutePath).start()
+                    launchWindowsMsiUpdate(file)
                     Result.success(true)
                 }
                 os.contains("win") && file.name.endsWith(".exe", ignoreCase = true) -> {
