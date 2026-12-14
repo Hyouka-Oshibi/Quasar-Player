@@ -121,21 +121,24 @@ final class IosLibraryStore: ObservableObject {
                 let modMs = Int64(modDate.timeIntervalSince1970 * 1000.0)
 
                 let asset = AVURLAsset(url: url)
-                let durationSec = CMTimeGetSeconds(asset.duration)
+                let loadedDuration = (try? await asset.load(.duration)) ?? .zero
+                let durationSec = CMTimeGetSeconds(loadedDuration)
                 let durationMs = durationSec.isFinite && durationSec > 0 ? Int64(durationSec * 1000.0) : 0
 
                 let meta = savedMeta[url.lastPathComponent]
                 var title = meta?.title ?? url.deletingPathExtension().lastPathComponent
                 var artist: String? = meta?.artist
 
-                let commonMeta = asset.commonMetadata
+                let commonMeta = (try? await asset.load(.commonMetadata)) ?? []
                 if meta?.title == nil,
-                   let t = AVMetadataItem.metadataItems(from: commonMeta, filteredByIdentifier: .commonIdentifierTitle).first?.stringValue,
+                   let titleItem = AVMetadataItem.metadataItems(from: commonMeta, filteredByIdentifier: .commonIdentifierTitle).first,
+                   let t = try? await titleItem.load(.stringValue),
                    !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     title = t
                 }
                 if (artist == nil || artist?.isEmpty == true),
-                   let a = AVMetadataItem.metadataItems(from: commonMeta, filteredByIdentifier: .commonIdentifierArtist).first?.stringValue,
+                   let artistItem = AVMetadataItem.metadataItems(from: commonMeta, filteredByIdentifier: .commonIdentifierArtist).first,
+                   let a = try? await artistItem.load(.stringValue),
                    !a.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     artist = a
                 }
@@ -157,10 +160,11 @@ final class IosLibraryStore: ObservableObject {
                         artworkPath = artFile.path
                     } else if fileManager.fileExists(atPath: sidecarWebp.path) {
                         artworkPath = sidecarWebp.path
-                    } else if let artData = AVMetadataItem.metadataItems(
+                    } else if let artItem = AVMetadataItem.metadataItems(
                         from: commonMeta,
                         filteredByIdentifier: .commonIdentifierArtwork
-                    ).first?.dataValue {
+                    ).first,
+                    let artData = try? await artItem.load(.dataValue) {
                         try? artData.write(to: artFile)
                         artworkPath = artFile.path
                     }

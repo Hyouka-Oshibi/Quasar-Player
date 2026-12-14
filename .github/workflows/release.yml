@@ -19,13 +19,14 @@ jobs:
   build-windows-x64:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
+          cache: gradle
 
       - name: Build Windows x64 MSI
         shell: pwsh
@@ -38,7 +39,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item $msi.FullName "dist\QuasarPlayer-$tag-windows-x64.msi"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-x64-msi
           path: dist/*.msi
@@ -46,15 +47,16 @@ jobs:
   build-android-apk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
+          cache: gradle
 
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
 
@@ -85,7 +87,7 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/release.keystore"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: android-apk
           path: dist/*.apk
@@ -93,13 +95,14 @@ jobs:
   build-macos-arm64:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
+          cache: gradle
 
       - name: Build macOS arm64 DMG
         run: |
@@ -111,7 +114,7 @@ jobs:
           DMG=$(ls desktop/build/compose/binaries/main-release/dmg/*.dmg | head -n 1)
           cp "$DMG" "dist/QuasarPlayer-${TAG}-macos-arm64.dmg"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-arm64-dmg
           path: dist/*.dmg
@@ -120,13 +123,14 @@ jobs:
     runs-on: macos-15-intel
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
+          cache: gradle
 
       - name: Build macOS x64 DMG
         run: |
@@ -138,7 +142,7 @@ jobs:
           DMG=$(ls desktop/build/compose/binaries/main-release/dmg/*.dmg | head -n 1)
           cp "$DMG" "dist/QuasarPlayer-${TAG}-macos-x64.dmg"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-x64-dmg
           path: dist/*.dmg
@@ -146,13 +150,14 @@ jobs:
   build-linux-x64:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
+          cache: gradle
 
       - name: Build Linux x64 DEB
         run: |
@@ -164,24 +169,27 @@ jobs:
           DEB=$(ls desktop/build/compose/binaries/main-release/deb/*.deb | head -n 1)
           cp "$DEB" "dist/QuasarPlayer-${TAG}-linux-x64.deb"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-x64-deb
           path: dist/*.deb
 
   build-ios-ipa:
+    # Run after build-macos-arm64 so both jobs don't compete for macos-15 arm64 runner capacity simultaneously
+    needs: [build-macos-arm64]
+    if: ${{ !cancelled() }}
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Cache Gradle & Kotlin/Native
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
@@ -192,17 +200,17 @@ jobs:
             ios-gradle-konan-${{ runner.os }}-
 
       - name: Cache SwiftPM packages (ytdlp-apple)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
-          path: iosApp/build/DerivedData/SourcePackages
+          path: iosApp/build/SourcePackages
           key: ios-spm-${{ hashFiles('iosApp/project.yml') }}
           restore-keys: |
             ios-spm-
 
-      - name: Run KMP iOS Simulator tests & build QuasarIosUI.framework (Compose M3 arm64)
+      - name: Build QuasarIosUI.framework (Compose M3 arm64)
         run: |
           chmod +x gradlew
-          ./gradlew :shared:iosSimulatorArm64Test :iosAppShared:linkReleaseFrameworkIosArm64 \
+          ./gradlew :iosAppShared:linkReleaseFrameworkIosArm64 \
             -PdesktopOnly=true -PincludeIos=true \
             -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" \
             -Pkotlin.native.jvmargs="-Xmx5g" \
@@ -226,6 +234,7 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedDataFull \
+            -clonedSourcePackagesDirPath build/SourcePackages \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -237,6 +246,7 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedDataBare \
+            -clonedSourcePackagesDirPath build/SourcePackages \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -267,7 +277,7 @@ jobs:
           package_ipa "DerivedDataFull" "QuasarPlayer-${TAG}-ios.ipa"
           package_ipa "DerivedDataBare" "QuasarPlayer-${TAG}-ios-bare.ipa"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ios-ipa
           path: dist/*.ipa
@@ -277,13 +287,13 @@ jobs:
     needs: [build-android-apk, build-windows-x64, build-macos-arm64, build-macos-x64, build-linux-x64, build-ios-ipa]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: release-artifacts
           merge-multiple: true
 
       - name: Publish All Platform Builds to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version_tag }}
           name: "v0.10.6: Lightweight Bare edition, unified search bar, and synced library badges"

@@ -62,7 +62,10 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# Silence missing optional platform/compile-time references in third-party JARs
+# Silence noisy ProGuard notes (duplicate META-INF/MANIFEST.MF, Ktor kept entrypoints)
+# and missing optional platform/compile-time references in third-party JARs
+-dontnote
+-dontwarn androidx.compose.**
 -dontwarn org.jaudiotagger.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
