@@ -45,6 +45,7 @@ import com.hyouka.quasarplayer.data.Playlist
 import com.hyouka.quasarplayer.data.PlaylistShareCodec
 import com.hyouka.quasarplayer.data.Track
 import com.hyouka.quasarplayer.desktop.DesktopAudioPlayer
+import com.hyouka.quasarplayer.desktop.DesktopDownloadTask
 import com.hyouka.quasarplayer.desktop.DesktopImportState
 import com.hyouka.quasarplayer.desktop.DesktopLibraryRepository
 import com.hyouka.quasarplayer.desktop.DesktopSettingsRepository
@@ -73,6 +74,7 @@ fun DesktopLibraryPane(
     libraryRepository: DesktopLibraryRepository,
     settingsRepository: DesktopSettingsRepository,
     importState: DesktopImportState,
+    activeDownloads: List<DesktopDownloadTask> = emptyList(),
     jumpRequest: DesktopLibraryJump?,
     onJumpHandled: () -> Unit,
     onRescan: () -> Unit,
@@ -89,6 +91,7 @@ fun DesktopLibraryPane(
     onOpenImportPlaylist: (String) -> Unit,
     onOpenSharedTrack: (String) -> Unit,
     onOpenSharePlaylist: (Playlist, List<Track>) -> Unit,
+    onOpenActiveQueue: () -> Unit = {},
     onOpenImportReport: () -> Unit,
     onDismissImportSummary: () -> Unit,
     onShowMessage: (String) -> Unit,
@@ -482,6 +485,174 @@ fun DesktopLibraryPane(
                 )
             }
 
+            // Unified Live Download / Playlist Queue Info Card (visible across Tracks & Playlists, clickable to expand)
+            val standaloneDownloads = remember(activeDownloads) { activeDownloads.filterNot { it.fromPlaylistImport } }
+            val showActiveCard = importState.isImporting || importState.queuedImports.isNotEmpty() || standaloneDownloads.isNotEmpty()
+            if (showActiveCard) {
+                Card(
+                    shape = QuasarShapes.Control,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                        .clip(QuasarShapes.Control)
+                        .handCursor()
+                        .clickable { onOpenActiveQueue() }
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (standaloneDownloads.isNotEmpty()) {
+                            val first = standaloneDownloads.first()
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    if (standaloneDownloads.size == 1) "Downloading \"${first.title}\""
+                                    else "Downloading ${standaloneDownloads.size} songs",
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    first.status,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (first.progress >= 0f) {
+                                LinearProgressIndicator(
+                                    progress = { first.progress.coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+
+                        if (standaloneDownloads.isNotEmpty() && (importState.isImporting || importState.queuedImports.isNotEmpty())) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.16f))
+                        }
+
+                        if (importState.isImporting) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "Importing \"${importState.playlistName}\" (${importState.completedDownloads}/${importState.totalDownloads})",
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (importState.failedDownloads > 0) {
+                                    Text(
+                                        "${importState.failedDownloads} failed",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                            if (!importState.currentTitle.isNullOrBlank()) {
+                                Text(
+                                    importState.currentTitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            val progress = if (importState.totalDownloads > 0) {
+                                importState.completedDownloads.toFloat() / importState.totalDownloads.toFloat()
+                            } else 0f
+                            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                        }
+
+                        if (importState.queuedImports.isNotEmpty()) {
+                            val previewNames = importState.queuedImports.take(3).joinToString(", ") { it.targetPlaylistName }
+                            val extra = if (importState.queuedImports.size > 3) " +${importState.queuedImports.size - 3} more" else ""
+                            Text(
+                                "Queued (${importState.queuedImports.size}): $previewNames$extra",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Text(
+                            "Click to expand download queue",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            // Preserved Completed / Error Summary Card (stays visible across tabs & while new imports run)
+            if (importState.completedReports.isNotEmpty() || (!importState.isImporting && !importState.summaryMessage.isNullOrBlank())) {
+                val reports = importState.completedReports
+                val totalFailed = importState.totalFailedInReports
+                val hasErrors = totalFailed > 0 || importState.failedEntries.isNotEmpty()
+                val headline = when {
+                    reports.size == 1 -> reports.first().summaryMessage
+                    reports.size > 1 -> buildString {
+                        append("${reports.size} playlists finished")
+                        val totalImported = reports.sumOf { it.importedEntries.size }
+                        append(" ($totalImported tracks")
+                        if (totalFailed > 0) append(", $totalFailed failed")
+                        append(")")
+                    }
+                    else -> importState.summaryMessage.orEmpty()
+                }
+                Card(
+                    shape = QuasarShapes.Control,
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (hasErrors) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        }
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (hasErrors) MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .clip(QuasarShapes.Control)
+                        .handCursor()
+                        .clickable { onOpenImportReport() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                headline,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (hasErrors) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                if (hasErrors) "Click to inspect imported songs & retry failed"
+                                else "Click to view imported songs",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (hasErrors) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(onClick = onDismissImportSummary, modifier = Modifier.size(28.dp).handCursor()) {
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
             if (selectedTab == 0) {
                 // TRACKS TAB
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -807,65 +978,6 @@ fun DesktopLibraryPane(
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Import Code")
-                        }
-                    }
-
-                    // Live Playlist Import Banner (clickable when finished to view details & retry failed)
-                    if (importState.isImporting || !importState.summaryMessage.isNullOrBlank()) {
-                        Card(
-                            shape = QuasarShapes.Control,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-                            border = if (importState.hasReport) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)) else null,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 4.dp)
-                                .then(
-                                    if (importState.hasReport) Modifier.clip(QuasarShapes.Control).handCursor().clickable { onOpenImportReport() }
-                                    else Modifier
-                                )
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (importState.isImporting) {
-                                    Text(
-                                        "Importing \"${importState.playlistName}\" (${importState.completedDownloads}/${importState.totalDownloads})",
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    if (!importState.currentTitle.isNullOrBlank()) {
-                                        Text(
-                                            importState.currentTitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    val progress = if (importState.totalDownloads > 0) {
-                                        importState.completedDownloads.toFloat() / importState.totalDownloads.toFloat()
-                                    } else 0f
-                                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                                } else {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                importState.summaryMessage.orEmpty(),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            Text(
-                                                if (importState.failedEntries.isNotEmpty()) "Click to inspect imported songs & retry failed"
-                                                else "Click to view imported songs",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                        IconButton(onClick = onDismissImportSummary, modifier = Modifier.size(28.dp).handCursor()) {
-                                            Icon(Icons.Default.Close, contentDescription = "Dismiss", modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
 

@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,9 +22,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hyouka.quasarplayer.data.*
 import com.hyouka.quasarplayer.playback.PlayerController
+import com.hyouka.quasarplayer.source.DownloadStatus
+import com.hyouka.quasarplayer.source.DownloadTask
 import com.hyouka.quasarplayer.source.Downloader
 import com.hyouka.quasarplayer.source.SearchResult
 import com.hyouka.quasarplayer.source.SourceExtractor
@@ -642,11 +647,26 @@ fun ImportPlaylistPreviewDialog(
                             text = if (com.hyouka.quasarplayer.EditionConfig.HAS_DOWNLOADER) {
                                 "• ${plan.missingDownloadableCount} missing (will download automatically)"
                             } else {
-                                "• ${plan.missingDownloadableCount} missing (requires Full edition in Settings to download)"
+                                "• ${plan.missingDownloadableCount} missing (cannot download without yt-dlp)"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (com.hyouka.quasarplayer.EditionConfig.HAS_DOWNLOADER) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (com.hyouka.quasarplayer.EditionConfig.HAS_DOWNLOADER) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error
                         )
+                    }
+                    if (!com.hyouka.quasarplayer.EditionConfig.HAS_DOWNLOADER && plan.missingDownloadableCount > 0) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Missing yt-dlp (Bare edition): ${plan.missingDownloadableCount} missing track(s) cannot be downloaded. Install the Full edition in Settings → Online Downloader to download missing tracks.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
                     }
                     if (plan.localOnlyCount > 0) {
                         Text(
@@ -734,24 +754,361 @@ fun ImportPlaylistPreviewDialog(
 }
 
 /**
+ * Expandable live download & playlist import queue dialog for Android:
+ * cleanly separates single-song downloads, active playlist tracks, and queued playlists.
+ */
+@Composable
+fun ActiveDownloadQueueDialog(
+    activeProgress: PlaylistImportProgress?,
+    queuedImports: List<AndroidQueuedPlaylistImport>,
+    activeDownloads: List<DownloadTask>,
+    onRemoveQueuedImport: (String) -> Unit,
+    onCancelAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val standaloneDownloads = remember(activeDownloads) {
+        activeDownloads.filter { !it.fromPlaylistImport && it.status == DownloadStatus.DOWNLOADING }
+    }
+    val activePlaylistTask = remember(activeDownloads) {
+        activeDownloads.firstOrNull { it.fromPlaylistImport && it.status == DownloadStatus.DOWNLOADING }
+    }
+    val isPlaylistImporting = activeProgress != null && !activeProgress.isFinished
+    val hasSingle = standaloneDownloads.isNotEmpty()
+    val hasStacked = queuedImports.isNotEmpty()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Download & Import Queue")
+                val subtitle = buildList {
+                    if (hasSingle) add("${standaloneDownloads.size} single ${if (standaloneDownloads.size == 1) "song" else "songs"}")
+                    if (isPlaylistImporting && activeProgress != null) {
+                        add("${activeProgress.playlistName} (${activeProgress.downloadedCount + activeProgress.failedCount}/${activeProgress.totalToDownload})")
+                    }
+                    if (hasStacked) add("${queuedImports.size} playlist${if (queuedImports.size == 1) "" else "s"} queued")
+                }.joinToString(" • ").ifEmpty { "No active downloads" }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    modifier = Modifier.basicMarquee()
+                )
+            }
+        },
+        text = {
+            androidx.compose.foundation.lazy.LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!hasSingle && !isPlaylistImporting && !hasStacked) {
+                    item(key = "empty_android_queue") {
+                        Text(
+                            text = "All downloads and playlist imports have finished.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Section 1: Single Song Downloads
+                if (hasSingle) {
+                    item(key = "header_single_android") {
+                        Text(
+                            text = "Single Song Downloads (${standaloneDownloads.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    items(
+                        count = standaloneDownloads.size,
+                        key = { idx -> "s_${standaloneDownloads[idx].id}" }
+                    ) { idx ->
+                        val task = standaloneDownloads[idx]
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Download,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = task.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (task.statusText.isNotBlank()) {
+                                        Text(
+                                            text = task.statusText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                if (task.progress >= 0f) {
+                                    LinearProgressIndicator(
+                                        progress = { task.progress.coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                } else {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (hasSingle && (isPlaylistImporting || hasStacked)) {
+                    item(key = "sep_single_pl_android") {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                    }
+                }
+
+                // Section 2: Current Playlist Import & its live song queue
+                if (isPlaylistImporting && activeProgress != null) {
+                    item(key = "header_pl_android") {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Playlist: \"${activeProgress.playlistName}\" (${activeProgress.downloadedCount + activeProgress.failedCount}/${activeProgress.totalToDownload})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val fraction = if (activeProgress.totalToDownload > 0) {
+                                ((activeProgress.downloadedCount + activeProgress.failedCount).toFloat() / activeProgress.totalToDownload.toFloat()).coerceIn(0f, 1f)
+                            } else 0f
+                            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    items(
+                        count = activeProgress.activeQueueTracks.size,
+                        key = { idx -> "aq_${activeProgress.activeQueueTracks[idx].slotIndex}_$idx" }
+                    ) { idx ->
+                        val item = activeProgress.activeQueueTracks[idx]
+                        val bg = when (item.status) {
+                            AndroidQueueTrackStatus.DOWNLOADING -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            AndroidQueueTrackStatus.FAILED -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                            AndroidQueueTrackStatus.COMPLETED, AndroidQueueTrackStatus.ALREADY_LOCAL ->
+                                MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f)
+                            AndroidQueueTrackStatus.WAITING -> MaterialTheme.colorScheme.surfaceContainerLow
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = bg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    when (item.status) {
+                                        AndroidQueueTrackStatus.DOWNLOADING -> CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        AndroidQueueTrackStatus.WAITING -> Icon(
+                                            Icons.Default.Schedule,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        AndroidQueueTrackStatus.COMPLETED, AndroidQueueTrackStatus.ALREADY_LOCAL -> Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        AndroidQueueTrackStatus.FAILED -> Icon(
+                                            Icons.Default.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (item.status == AndroidQueueTrackStatus.DOWNLOADING) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val detailText = when (item.status) {
+                                            AndroidQueueTrackStatus.DOWNLOADING -> activePlaylistTask?.statusText?.takeIf { it.isNotBlank() } ?: item.detail ?: "Downloading..."
+                                            AndroidQueueTrackStatus.WAITING -> "Waiting in queue"
+                                            AndroidQueueTrackStatus.COMPLETED -> item.detail ?: "Downloaded"
+                                            AndroidQueueTrackStatus.ALREADY_LOCAL -> item.detail ?: "Already in library (skipped)"
+                                            AndroidQueueTrackStatus.FAILED -> item.detail ?: "Failed"
+                                        }
+                                        Text(
+                                            text = detailText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (item.status == AndroidQueueTrackStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (item.status == AndroidQueueTrackStatus.DOWNLOADING && activePlaylistTask != null) {
+                                    if (activePlaylistTask.progress >= 0f) {
+                                        LinearProgressIndicator(
+                                            progress = { activePlaylistTask.progress.coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isPlaylistImporting && hasStacked) {
+                    item(key = "sep_pl_queued_android") {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                    }
+                }
+
+                // Section 3: Queued Playlists Up Next
+                if (hasStacked) {
+                    item(key = "header_stacked_android") {
+                        Text(
+                            text = "Queued Playlists Up Next (${queuedImports.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    items(
+                        count = queuedImports.size,
+                        key = { idx -> "qpl_${queuedImports[idx].id}" }
+                    ) { idx ->
+                        val queued = queuedImports[idx]
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.PlaylistPlay,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = queued.playlistName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${queued.totalSlots} tracks • ${queued.downloadCount} to check/download",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onRemoveQueuedImport(queued.id) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "Remove from queue", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                                if (queued.previewTrackTitles.isNotEmpty()) {
+                                    val preview = queued.previewTrackTitles.take(3).joinToString(" • ")
+                                    val extra = if (queued.previewTrackTitles.size > 3) " (+${queued.previewTrackTitles.size - 3} more)" else ""
+                                    Text(
+                                        text = preview + extra,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (isPlaylistImporting || hasStacked) {
+                OutlinedButton(
+                    onClick = { onCancelAll(); onDismiss() },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Stop Queue")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+/**
  * Clickable report shown after a playlist import finishes: lists imported songs and failed tracks
- * with one-tap retry (individual or Retry All Failed).
+ * with one-tap retry (individual or Retry All Failed). Supports multiple stacked reports.
  */
 @Composable
 fun ImportReportDialog(
     progress: PlaylistImportProgress,
-    onRetryAllFailed: () -> Unit,
-    onRetrySingle: (FailedImportEntry) -> Unit,
+    reports: List<PlaylistImportProgress> = listOf(progress),
+    onRetryAllFailed: (String) -> Unit,
+    onRetrySingle: (String, FailedImportEntry) -> Unit,
+    onDismissReport: (String) -> Unit = {},
     onOpenPlaylist: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val allReports = reports.ifEmpty { listOf(progress) }
+    var selectedReportId by remember(allReports.map { it.reportId }) {
+        mutableStateOf(allReports.last().reportId)
+    }
+    val active = allReports.firstOrNull { it.reportId == selectedReportId } ?: allReports.last()
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Column {
-                Text("Import Summary")
+                Text(if (allReports.size > 1) "Import Summary (${allReports.size})" else "Import Summary")
                 Text(
-                    text = "\"${progress.playlistName}\"",
+                    text = "\"${active.playlistName}\"",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
@@ -764,10 +1121,31 @@ fun ImportReportDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (allReports.size > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        allReports.takeLast(4).forEach { rep ->
+                            FilterChip(
+                                selected = rep.reportId == active.reportId,
+                                onClick = { selectedReportId = rep.reportId },
+                                label = {
+                                    Text(
+                                        text = if (rep.failedEntries.isNotEmpty()) "${rep.playlistName} (${rep.failedEntries.size})" else rep.playlistName,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     AssistChip(
                         onClick = {},
-                        label = { Text("Imported (${progress.importedEntries.size})") },
+                        label = { Text("Imported (${active.importedEntries.size})") },
                         leadingIcon = {
                             Icon(
                                 Icons.Default.CheckCircle,
@@ -777,12 +1155,12 @@ fun ImportReportDialog(
                             )
                         }
                     )
-                    if (progress.failedEntries.isNotEmpty()) {
+                    if (active.failedEntries.isNotEmpty()) {
                         AssistChip(
                             onClick = {},
                             label = {
                                 Text(
-                                    "Failed (${progress.failedEntries.size})",
+                                    "Failed (${active.failedEntries.size})",
                                     color = MaterialTheme.colorScheme.error
                                 )
                             },
@@ -796,25 +1174,31 @@ fun ImportReportDialog(
                             }
                         )
                     }
+                    Spacer(Modifier.weight(1f))
+                    if (allReports.size > 1) {
+                        IconButton(onClick = { onDismissReport(active.reportId) }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss report", modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
 
                 androidx.compose.foundation.lazy.LazyColumn(
                     modifier = Modifier.heightIn(max = 340.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (progress.failedEntries.isNotEmpty()) {
-                        item(key = "header_failed") {
+                    if (active.failedEntries.isNotEmpty()) {
+                        item(key = "header_failed_${active.reportId}") {
                             Text(
-                                text = "Failed to import (${progress.failedEntries.size})",
+                                text = "Failed to import (${active.failedEntries.size})",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.error
                             )
                         }
                         items(
-                            count = progress.failedEntries.size,
-                            key = { idx -> "fail_${progress.failedEntries[idx].slotIndex}" }
+                            count = active.failedEntries.size,
+                            key = { idx -> "fail_${active.reportId}_${active.failedEntries[idx].slotIndex}" }
                         ) { idx ->
-                            val entry = progress.failedEntries[idx]
+                            val entry = active.failedEntries[idx]
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
@@ -848,7 +1232,7 @@ fun ImportReportDialog(
                                         )
                                     }
                                     IconButton(
-                                        onClick = { onRetrySingle(entry); onDismiss() },
+                                        onClick = { onRetrySingle(active.reportId, entry); onDismiss() },
                                         modifier = Modifier.size(36.dp)
                                     ) {
                                         Icon(
@@ -862,20 +1246,20 @@ fun ImportReportDialog(
                         }
                     }
 
-                    if (progress.importedEntries.isNotEmpty()) {
-                        item(key = "header_ok") {
+                    if (active.importedEntries.isNotEmpty()) {
+                        item(key = "header_ok_${active.reportId}") {
                             Text(
-                                text = "Imported (${progress.importedEntries.size})",
+                                text = "Imported (${active.importedEntries.size})",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(top = if (progress.failedEntries.isNotEmpty()) 6.dp else 0.dp)
+                                modifier = Modifier.padding(top = if (active.failedEntries.isNotEmpty()) 6.dp else 0.dp)
                             )
                         }
                         items(
-                            count = progress.importedEntries.size,
-                            key = { idx -> "ok_${progress.importedEntries[idx].slotIndex}_${progress.importedEntries[idx].trackId}" }
+                            count = active.importedEntries.size,
+                            key = { idx -> "ok_${active.reportId}_${active.importedEntries[idx].slotIndex}_${active.importedEntries[idx].trackId}" }
                         ) { idx ->
-                            val entry = progress.importedEntries[idx]
+                            val entry = active.importedEntries[idx]
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
@@ -913,20 +1297,20 @@ fun ImportReportDialog(
                         }
                     }
 
-                    if (progress.skippedLocalEntries.isNotEmpty()) {
-                        item(key = "header_skip") {
+                    if (active.skippedLocalEntries.isNotEmpty()) {
+                        item(key = "header_skip_${active.reportId}") {
                             Text(
-                                text = "Local-only skipped (${progress.skippedLocalEntries.size})",
+                                text = "Local-only skipped (${active.skippedLocalEntries.size})",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 6.dp)
                             )
                         }
                         items(
-                            count = progress.skippedLocalEntries.size,
-                            key = { idx -> "skip_${progress.skippedLocalEntries[idx].slotIndex}" }
+                            count = active.skippedLocalEntries.size,
+                            key = { idx -> "skip_${active.reportId}_${active.skippedLocalEntries[idx].slotIndex}" }
                         ) { idx ->
-                            val entry = progress.skippedLocalEntries[idx]
+                            val entry = active.skippedLocalEntries[idx]
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -948,16 +1332,16 @@ fun ImportReportDialog(
         },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (progress.playlistName.isNotBlank()) {
-                    OutlinedButton(onClick = { onOpenPlaylist(progress.playlistName); onDismiss() }) {
+                if (active.playlistName.isNotBlank()) {
+                    OutlinedButton(onClick = { onOpenPlaylist(active.playlistName); onDismiss() }) {
                         Text("Open")
                     }
                 }
-                if (progress.failedEntries.isNotEmpty()) {
-                    Button(onClick = { onRetryAllFailed(); onDismiss() }) {
+                if (active.failedEntries.isNotEmpty()) {
+                    Button(onClick = { onRetryAllFailed(active.reportId); onDismiss() }) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Retry (${progress.failedEntries.size})")
+                        Text("Retry (${active.failedEntries.size})")
                     }
                 }
             }

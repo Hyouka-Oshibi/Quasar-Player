@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.UploadFile
@@ -19,6 +20,9 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -39,11 +43,19 @@ import com.hyouka.quasarplayer.data.PlaylistImportPlan
 import com.hyouka.quasarplayer.data.PlaylistShareCodec
 import com.hyouka.quasarplayer.data.SharedTrack
 import com.hyouka.quasarplayer.data.Track
+import com.hyouka.quasarplayer.desktop.ActiveQueueTrackItem
+import com.hyouka.quasarplayer.desktop.CompletedPlaylistImportReport
+import com.hyouka.quasarplayer.desktop.DesktopDownloadTask
 import com.hyouka.quasarplayer.desktop.DesktopImportState
 import com.hyouka.quasarplayer.desktop.DesktopLibraryRepository
+import com.hyouka.quasarplayer.desktop.DesktopNativeFilePicker
+import com.hyouka.quasarplayer.desktop.QueueTrackStatus
+import com.hyouka.quasarplayer.desktop.ToolStatus
 import com.hyouka.quasarplayer.ui.artwork.ArtworkAspectHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.awt.Frame
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jetbrains.skia.Bitmap as SkiaBitmap
@@ -778,58 +790,147 @@ fun DesktopImportPlaylistDialog(
     libraryTracks: List<Track>,
     libraryRepository: DesktopLibraryRepository,
     sourceExtractor: com.hyouka.quasarplayer.desktop.DesktopSourceExtractor,
+    toolStatus: ToolStatus = ToolStatus(),
+    parentWindow: Frame? = null,
+    lastImportDirectory: String = "",
+    isCurrentlyImporting: Boolean = false,
+    queuedCount: Int = 0,
+    onRememberImportDirectory: (String) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onDismiss: () -> Unit,
-    onConfirmImport: (plan: PlaylistImportPlan, playlistName: String) -> Unit
+    onConfirmImports: (items: List<Triple<PlaylistImportPlan, String, Boolean>>) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var rawInput by remember { mutableStateOf(initialText) }
     val decodedCode = remember(rawInput) { PlaylistShareCodec.decode(rawInput) }
     val externalLink = remember(rawInput, decodedCode) {
         if (decodedCode == null) com.hyouka.quasarplayer.data.ExternalPlaylistParser.detectPlaylistUrl(rawInput) else null
     }
-    var externalShared by remember { mutableStateOf<com.hyouka.quasarplayer.data.SharedPlaylist?>(null) }
+    var externalSharedList by remember { mutableStateOf<List<com.hyouka.quasarplayer.data.SharedPlaylist>>(emptyList()) }
     var externalLoading by remember { mutableStateOf(false) }
     var externalError by remember { mutableStateOf<String?>(null) }
+    var isPickingFiles by remember { mutableStateOf(false) }
 
-    LaunchedEffect(externalLink) {
+    val missingTools = remember(toolStatus) {
+        buildList {
+            if (!toolStatus.hasYtDlp) add("yt-dlp")
+            if (!toolStatus.hasFfmpeg) add("ffmpeg")
+        }
+    }
+
+    LaunchedEffect(externalLink, toolStatus.hasYtDlp) {
         if (externalLink == null) {
             externalLoading = false
             externalError = null
-            if (decodedCode != null) externalShared = null
+            if (decodedCode != null) externalSharedList = emptyList()
             return@LaunchedEffect
         }
-        externalShared = null
+        val needsYtDlp = externalLink.platform != com.hyouka.quasarplayer.data.ExternalPlaylistPlatform.SPOTIFY
+        if (needsYtDlp && !toolStatus.hasYtDlp) {
+            externalSharedList = emptyList()
+            externalLoading = false
+            externalError = "yt-dlp is not installed. Install yt-dlp in Settings to load online playlist links."
+            return@LaunchedEffect
+        }
+        externalSharedList = emptyList()
         externalError = null
         externalLoading = true
         val res = sourceExtractor.extractExternalPlaylist(externalLink)
         externalLoading = false
-        res.onSuccess { externalShared = it }
+        res.onSuccess { externalSharedList = listOf(it) }
             .onFailure { externalError = it.message ?: "Failed to load playlist" }
     }
 
-    val effectiveShared = decodedCode ?: externalShared
-    val plan = remember(effectiveShared, libraryTracks) {
-        effectiveShared?.let {
+    val effectiveSharedList = remember(decodedCode, externalSharedList) {
+        if (decodedCode != null) listOf(decodedCode) else externalSharedList
+    }
+    val plans = remember(effectiveSharedList, libraryTracks) {
+        effectiveSharedList.map { shared ->
             PlaylistShareCodec.buildImportPlan(
-                shared = it,
+                shared = shared,
                 libraryTracks = libraryTracks,
                 readPurl = { track -> libraryRepository.readPurlFromTrack(track) }
             )
         }
     }
-    var customName by remember(effectiveShared?.name) { mutableStateOf(effectiveShared?.name.orEmpty()) }
+    val singlePlan = plans.singleOrNull()
+    var customName by remember(singlePlan?.playlistName) { mutableStateOf(singlePlan?.playlistName.orEmpty()) }
+
+    val totalMissingDownloads = remember(plans) { plans.sumOf { it.missingDownloadableCount } }
+    val totalMatched = remember(plans) { plans.sumOf { it.matchedCount } }
+    val blockedByMissingTools = totalMissingDownloads > 0 && missingTools.isNotEmpty()
 
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = QuasarShapes.Container,
-        title = { Text("Import Playlist") },
+        title = {
+            Column {
+                Text("Import Playlist")
+                if (isCurrentlyImporting || queuedCount > 0) {
+                    Text(
+                        if (queuedCount > 0) "An import is active ($queuedCount queued) — new imports will stack in queue."
+                        else "An import is active — new imports will queue right after it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.widthIn(min = 380.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.widthIn(min = 400.dp, max = 500.dp)) {
+                if (missingTools.isNotEmpty()) {
+                    Surface(
+                        shape = QuasarShapes.Control,
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Missing ${missingTools.joinToString(" and ")}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Text(
+                                    "Downloading missing songs requires both yt-dlp and ffmpeg. You can still match local tracks or install them in Settings.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                            FilledTonalButton(
+                                shape = QuasarShapes.Control,
+                                onClick = {
+                                    onDismiss()
+                                    onOpenSettings()
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.handCursor()
+                            ) {
+                                Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Settings")
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = rawInput,
                     onValueChange = {
                         rawInput = it
                         if (it.isBlank()) {
-                            externalShared = null
+                            externalSharedList = emptyList()
                             externalError = null
                         }
                     },
@@ -847,36 +948,64 @@ fun DesktopImportPlaylistDialog(
                 )
 
                 OutlinedButton(
+                    enabled = !isPickingFiles,
                     onClick = {
-                        val chooser = javax.swing.JFileChooser().apply {
-                            dialogTitle = "Select CSV Playlist"
-                            fileFilter = javax.swing.filechooser.FileNameExtensionFilter("CSV Playlist Files (*.csv)", "csv")
-                        }
-                        if (chooser.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
-                            val file = chooser.selectedFile
-                            try {
-                                val parsed = com.hyouka.quasarplayer.data.ExternalPlaylistParser.parseCsvPlaylist(
-                                    csvContent = file.readText(Charsets.UTF_8),
-                                    fallbackName = file.name
+                        isPickingFiles = true
+                        scope.launch {
+                            val startDir = DesktopNativeFilePicker.resolveStartDirectory(
+                                lastImportDirectory,
+                                libraryRepository.musicDir.absolutePath
+                            )
+                            val files = withContext(Dispatchers.IO) {
+                                DesktopNativeFilePicker.pickFiles(
+                                    parent = parentWindow,
+                                    title = "Select CSV Playlist(s)",
+                                    initialDirectory = startDir,
+                                    extensions = listOf("csv"),
+                                    filterDescription = "CSV Playlist Files (*.csv)",
+                                    allowMultiple = true
                                 )
-                                if (parsed != null) {
-                                    rawInput = ""
-                                    externalError = null
-                                    externalShared = parsed
-                                } else {
-                                    externalError = "Could not find track columns in ${file.name}"
+                            }
+                            isPickingFiles = false
+                            if (files.isNotEmpty()) {
+                                files.first().parentFile?.absolutePath?.let(onRememberImportDirectory)
+                                val parsedList = mutableListOf<com.hyouka.quasarplayer.data.SharedPlaylist>()
+                                val failedNames = mutableListOf<String>()
+                                withContext(Dispatchers.IO) {
+                                    for (file in files) {
+                                        try {
+                                            val parsed = com.hyouka.quasarplayer.data.ExternalPlaylistParser.parseCsvPlaylist(
+                                                csvContent = file.readText(Charsets.UTF_8),
+                                                fallbackName = file.name
+                                            )
+                                            if (parsed != null) parsedList.add(parsed)
+                                            else failedNames.add(file.name)
+                                        } catch (_: Exception) {
+                                            failedNames.add(file.name)
+                                        }
+                                    }
                                 }
-                            } catch (e: Exception) {
-                                externalError = "Failed to read CSV: ${e.message}"
+                                if (parsedList.isNotEmpty()) {
+                                    rawInput = ""
+                                    externalSharedList = parsedList
+                                    externalError = if (failedNames.isNotEmpty()) {
+                                        "Skipped unreadable CSV(s): ${failedNames.joinToString(", ")}"
+                                    } else {
+                                        null
+                                    }
+                                } else {
+                                    externalSharedList = emptyList()
+                                    externalError = "Could not find track columns in ${failedNames.joinToString(", ")}"
+                                }
                             }
                         }
                     },
                     shape = QuasarShapes.Control,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().handCursor()
                 ) {
                     Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Import from CSV")
+                    Text(if (isPickingFiles) "Opening file browser..." else "Import from CSV (1 or more)")
                 }
 
                 if (externalLoading) {
@@ -887,7 +1016,7 @@ fun DesktopImportPlaylistDialog(
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
-                } else if (plan != null) {
+                } else if (singlePlan != null) {
                     OutlinedTextField(
                         value = customName,
                         onValueChange = { customName = it },
@@ -902,33 +1031,63 @@ fun DesktopImportPlaylistDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (!plan.author.isNullOrBlank()) {
-                                Text("By ${plan.author}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            if (!singlePlan.author.isNullOrBlank()) {
+                                Text("By ${singlePlan.author}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                             }
-                            if (!plan.note.isNullOrBlank()) {
-                                Text("\"${plan.note}\"", style = MaterialTheme.typography.bodySmall)
+                            if (!singlePlan.note.isNullOrBlank()) {
+                                Text("\"${singlePlan.note}\"", style = MaterialTheme.typography.bodySmall)
                             }
                             Text(
-                                "${plan.slots.size} tracks • ${plan.matchedCount} already in library • ${plan.missingDownloadableCount} to download" +
-                                    if (plan.localOnlyCount > 0) " • ${plan.localOnlyCount} local-only" else "",
+                                "${singlePlan.slots.size} tracks • ${singlePlan.matchedCount} already in library • ${singlePlan.missingDownloadableCount} to download" +
+                                    if (singlePlan.localOnlyCount > 0) " • ${singlePlan.localOnlyCount} local-only" else "",
                                 style = MaterialTheme.typography.bodySmall
                             )
-                            if (plan.estimatedTotalDurationMs > 0L) {
+                            if (singlePlan.estimatedTotalDurationMs > 0L) {
                                 Text(
-                                    "Approx. ${formatTotalDuration(plan.estimatedTotalDurationMs)}",
+                                    "Approx. ${formatTotalDuration(singlePlan.estimatedTotalDurationMs)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
                                 )
                             }
                         }
                     }
-                } else if (!externalError.isNullOrBlank()) {
+                } else if (plans.size > 1) {
+                    Surface(
+                        shape = QuasarShapes.Control,
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "${plans.size} CSV playlists selected • $totalMatched already in library • $totalMissingDownloads to download",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            LazyColumn(
+                                modifier = Modifier.heightIn(max = 170.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                items(plans.indices.toList()) { i ->
+                                    val p = plans[i]
+                                    Text(
+                                        "${i + 1}. ${p.playlistName} (${p.slots.size} tracks, ${p.missingDownloadableCount} to download)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!externalError.isNullOrBlank()) {
                     Text(
                         externalError!!,
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall
                     )
-                } else if (rawInput.isNotBlank()) {
+                } else if (plans.isEmpty() && rawInput.isNotBlank() && !externalLoading) {
                     Text(
                         "No valid Quasar share code (QPL1 / QPL2) or playlist link found.",
                         color = MaterialTheme.colorScheme.error,
@@ -938,17 +1097,53 @@ fun DesktopImportPlaylistDialog(
             }
         },
         confirmButton = {
-            Button(
-                shape = QuasarShapes.Control,
-                onClick = {
-                    if (plan != null) {
-                        onConfirmImport(plan, customName.trim().ifEmpty { plan.playlistName })
-                        onDismiss()
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (blockedByMissingTools && totalMatched > 0) {
+                    OutlinedButton(
+                        shape = QuasarShapes.Control,
+                        onClick = {
+                            val items = if (singlePlan != null) {
+                                listOf(Triple(singlePlan, customName.trim().ifEmpty { singlePlan.playlistName }, true))
+                            } else {
+                                plans.map { Triple(it, it.playlistName, true) }
+                            }
+                            onConfirmImports(items)
+                            onDismiss()
+                        },
+                        modifier = Modifier.handCursor()
+                    ) {
+                        Text("Import Local Only ($totalMatched)")
                     }
-                },
-                enabled = plan != null
-            ) {
-                Text("Import")
+                }
+
+                val actionVerb = if (isCurrentlyImporting || queuedCount > 0) "Queue" else "Import"
+                Button(
+                    shape = QuasarShapes.Control,
+                    onClick = {
+                        if (blockedByMissingTools) {
+                            onDismiss()
+                            onOpenSettings()
+                        } else if (plans.isNotEmpty()) {
+                            val items = if (singlePlan != null) {
+                                listOf(Triple(singlePlan, customName.trim().ifEmpty { singlePlan.playlistName }, false))
+                            } else {
+                                plans.map { Triple(it, it.playlistName, false) }
+                            }
+                            onConfirmImports(items)
+                            onDismiss()
+                        }
+                    },
+                    enabled = plans.isNotEmpty() && (!blockedByMissingTools || missingTools.isNotEmpty()),
+                    modifier = Modifier.handCursor()
+                ) {
+                    Text(
+                        when {
+                            blockedByMissingTools -> "Install ${missingTools.joinToString(" & ")}"
+                            plans.size > 1 -> "$actionVerb All (${plans.size})"
+                            else -> actionVerb
+                        }
+                    )
+                }
             }
         },
         dismissButton = {
@@ -1024,195 +1219,261 @@ fun DesktopSharedTrackDialog(
 @Composable
 fun DesktopImportReportDialog(
     state: DesktopImportState,
-    onRetryAllFailed: () -> Unit,
-    onRetrySingle: (FailedImportEntry) -> Unit,
+    onRetryAllFailed: (reportId: String) -> Unit,
+    onRetrySingle: (reportId: String, entry: FailedImportEntry) -> Unit,
+    onDismissReport: (reportId: String) -> Unit,
     onOpenPlaylist: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val reports = state.completedReports.ifEmpty {
+        if (state.playlistName.isNotBlank() || state.importedEntries.isNotEmpty() || state.failedEntries.isNotEmpty()) {
+            listOf(
+                CompletedPlaylistImportReport(
+                    id = "legacy",
+                    playlistName = state.playlistName,
+                    totalSlots = state.totalSlots,
+                    summaryMessage = state.summaryMessage.orEmpty(),
+                    importedEntries = state.importedEntries,
+                    failedEntries = state.failedEntries,
+                    skippedLocalEntries = state.skippedLocalEntries
+                )
+            )
+        } else emptyList()
+    }
+
+    var selectedReportId by remember(reports.map { it.id }) {
+        mutableStateOf(
+            reports.firstOrNull { it.id == reports.lastOrNull()?.id }?.id
+                ?: reports.lastOrNull()?.id
+        )
+    }
+    val activeReport = reports.firstOrNull { it.id == selectedReportId } ?: reports.lastOrNull()
+
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = QuasarShapes.Container,
         title = {
-            Column {
-                Text("Import Summary", fontWeight = FontWeight.Bold)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    "\"${state.playlistName}\"",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    if (reports.size > 1) "Import Summary (${reports.size} playlists)" else "Import Summary",
+                    fontWeight = FontWeight.Bold
                 )
+                if (activeReport != null) {
+                    Text(
+                        "\"${activeReport.playlistName}\"",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         },
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.widthIn(min = 420.dp, max = 500.dp)
+                modifier = Modifier.widthIn(min = 430.dp, max = 540.dp)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AssistChip(
-                        onClick = {},
-                        shape = QuasarShapes.Control,
-                        label = { Text("Imported (${state.importedEntries.size})") },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
+                if (reports.size > 1) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        reports.takeLast(5).forEach { rep ->
+                            val isSelected = rep.id == activeReport?.id
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { selectedReportId = rep.id },
+                                shape = QuasarShapes.Control,
+                                label = {
+                                    Text(
+                                        if (rep.failedEntries.isNotEmpty()) "${rep.playlistName} (${rep.failedEntries.size} err)"
+                                        else rep.playlistName,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier.weight(1f, fill = false).handCursor()
                             )
                         }
-                    )
-                    if (state.failedEntries.isNotEmpty()) {
+                    }
+                }
+
+                if (activeReport != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         AssistChip(
                             onClick = {},
                             shape = QuasarShapes.Control,
-                            label = { Text("Failed (${state.failedEntries.size})", color = MaterialTheme.colorScheme.error) },
+                            label = { Text("Imported (${activeReport.importedEntries.size})") },
                             leadingIcon = {
                                 Icon(
-                                    Icons.Default.ErrorOutline,
+                                    Icons.Default.CheckCircle,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
                         )
-                    }
-                }
-
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (state.failedEntries.isNotEmpty()) {
-                        item(key = "header_failed") {
-                            Text(
-                                "Failed to import (${state.failedEntries.size})",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.error,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
-                        }
-                        items(state.failedEntries, key = { "fail_${it.slotIndex}" }) { entry ->
-                            Surface(
+                        if (activeReport.failedEntries.isNotEmpty()) {
+                            AssistChip(
+                                onClick = {},
                                 shape = QuasarShapes.Control,
-                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
+                                label = { Text("Failed (${activeReport.failedEntries.size})", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = {
                                     Icon(
                                         Icons.Default.ErrorOutline,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            entry.displayTitle,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            entry.reason,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    FilledTonalIconButton(
-                                        onClick = { onRetrySingle(entry); onDismiss() },
-                                        shape = QuasarShapes.Control,
-                                        modifier = Modifier.size(34.dp).handCursor()
-                                    ) {
-                                        Icon(Icons.Default.Refresh, contentDescription = "Retry", modifier = Modifier.size(18.dp))
-                                    }
                                 }
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (reports.size > 1) {
+                            IconButton(
+                                onClick = { onDismissReport(activeReport.id) },
+                                modifier = Modifier.size(28.dp).handCursor()
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Dismiss this report", modifier = Modifier.size(16.dp))
                             }
                         }
                     }
 
-                    if (state.importedEntries.isNotEmpty()) {
-                        item(key = "header_imported") {
-                            Text(
-                                "Imported (${state.importedEntries.size})",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(top = if (state.failedEntries.isNotEmpty()) 8.dp else 2.dp)
-                            )
-                        }
-                        items(state.importedEntries, key = { "ok_${it.slotIndex}_${it.trackId}" }) { entry ->
-                            Surface(
-                                shape = QuasarShapes.Control,
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (activeReport.failedEntries.isNotEmpty()) {
+                            item(key = "header_failed_${activeReport.id}") {
+                                Text(
+                                    "Failed to import (${activeReport.failedEntries.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+                            items(activeReport.failedEntries, key = { "fail_${activeReport.id}_${it.slotIndex}" }) { entry ->
+                                Surface(
+                                    shape = QuasarShapes.Control,
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(
-                                        Icons.Default.CheckCircle,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            entry.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
                                         )
-                                        Text(
-                                            buildString {
-                                                append(entry.artist ?: "Unknown Artist")
-                                                append(if (entry.wasAlreadyLocal) " • Already in library" else " • Downloaded")
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                entry.displayTitle,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                entry.reason,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        FilledTonalIconButton(
+                                            onClick = { onRetrySingle(activeReport.id, entry); onDismiss() },
+                                            shape = QuasarShapes.Control,
+                                            modifier = Modifier.size(34.dp).handCursor()
+                                        ) {
+                                            Icon(Icons.Default.Refresh, contentDescription = "Retry", modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    if (state.skippedLocalEntries.isNotEmpty()) {
-                        item(key = "header_skipped") {
-                            Text(
-                                "Local-only skipped (${state.skippedLocalEntries.size})",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(top = 8.dp)
-                            )
+                        if (activeReport.importedEntries.isNotEmpty()) {
+                            item(key = "header_imported_${activeReport.id}") {
+                                Text(
+                                    "Imported (${activeReport.importedEntries.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = if (activeReport.failedEntries.isNotEmpty()) 8.dp else 2.dp)
+                                )
+                            }
+                            items(activeReport.importedEntries, key = { "ok_${activeReport.id}_${it.slotIndex}_${it.trackId}" }) { entry ->
+                                Surface(
+                                    shape = QuasarShapes.Control,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                entry.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                buildString {
+                                                    append(entry.artist ?: "Unknown Artist")
+                                                    append(if (entry.wasAlreadyLocal) " • Already in library" else " • Downloaded")
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        items(state.skippedLocalEntries, key = { "skip_${it.slotIndex}" }) { entry ->
-                            Surface(
-                                shape = QuasarShapes.Control,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                    Text(entry.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        "${entry.artist ?: "Unknown Artist"} • No online download link",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+
+                        if (activeReport.skippedLocalEntries.isNotEmpty()) {
+                            item(key = "header_skipped_${activeReport.id}") {
+                                Text(
+                                    "Skipped (${activeReport.skippedLocalEntries.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(top = 8.dp)
+                                )
+                            }
+                            items(activeReport.skippedLocalEntries, key = { "skip_${activeReport.id}_${it.slotIndex}" }) { entry ->
+                                Surface(
+                                    shape = QuasarShapes.Control,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                        Text(entry.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            "${entry.artist ?: "Unknown Artist"} • Not downloaded",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1222,28 +1483,346 @@ fun DesktopImportReportDialog(
         },
         confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (state.playlistName.isNotBlank()) {
+                if (activeReport != null && activeReport.playlistName.isNotBlank()) {
                     OutlinedButton(
                         shape = QuasarShapes.Control,
-                        onClick = { onOpenPlaylist(state.playlistName); onDismiss() },
+                        onClick = { onOpenPlaylist(activeReport.playlistName); onDismiss() },
                         modifier = Modifier.handCursor()
                     ) { Text("Open Playlist") }
                 }
-                if (state.failedEntries.isNotEmpty()) {
+                if (activeReport != null && activeReport.failedEntries.isNotEmpty()) {
                     Button(
                         shape = QuasarShapes.Control,
-                        onClick = { onRetryAllFailed(); onDismiss() },
+                        onClick = { onRetryAllFailed(activeReport.id); onDismiss() },
                         modifier = Modifier.handCursor()
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Retry Failed (${state.failedEntries.size})")
+                        Text("Retry Failed (${activeReport.failedEntries.size})")
                     }
                 }
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, shape = QuasarShapes.Control, modifier = Modifier.handCursor()) { Text("Close") }
+        }
+    )
+}
+
+@Composable
+fun DesktopActiveQueueDialog(
+    importState: DesktopImportState,
+    activeDownloads: List<DesktopDownloadTask>,
+    onRemoveQueuedImport: (queueId: String) -> Unit,
+    onCancelAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val standaloneDownloads = remember(activeDownloads) { activeDownloads.filterNot { it.fromPlaylistImport } }
+    val activePlaylistDownloadTask = remember(activeDownloads) { activeDownloads.firstOrNull { it.fromPlaylistImport } }
+    val hasSingleSection = standaloneDownloads.isNotEmpty()
+    val hasActivePlaylistSection = importState.isImporting
+    val hasStackedSection = importState.queuedImports.isNotEmpty()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = QuasarShapes.Container,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Download & Import Queue", fontWeight = FontWeight.Bold)
+                val subtitle = buildList {
+                    if (standaloneDownloads.isNotEmpty()) {
+                        add("${standaloneDownloads.size} single ${if (standaloneDownloads.size == 1) "song" else "songs"}")
+                    }
+                    if (importState.isImporting) {
+                        add("Importing \"${importState.playlistName}\" (${importState.completedDownloads}/${importState.totalDownloads})")
+                    }
+                    if (importState.queuedImports.isNotEmpty()) {
+                        add("${importState.queuedImports.size} playlist${if (importState.queuedImports.size == 1) "" else "s"} queued")
+                    }
+                }.joinToString(" • ").ifEmpty { "No active downloads" }
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            LazyColumn(
+                modifier = Modifier.widthIn(min = 440.dp, max = 560.dp).heightIn(max = 430.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!hasSingleSection && !hasActivePlaylistSection && !hasStackedSection) {
+                    item(key = "empty_queue") {
+                        Text(
+                            "All downloads and playlist imports have finished.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Section 1: Single Song Downloads
+                if (hasSingleSection) {
+                    item(key = "header_single") {
+                        Text(
+                            "Single Song Downloads (${standaloneDownloads.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    items(standaloneDownloads, key = { "single_${it.id}" }) { task ->
+                        Surface(
+                            shape = QuasarShapes.Control,
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Download,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        task.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        task.status,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (task.progress >= 0f) {
+                                    LinearProgressIndicator(
+                                        progress = { task.progress.coerceIn(0f, 1f) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                } else {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (hasSingleSection && (hasActivePlaylistSection || hasStackedSection)) {
+                    item(key = "sep_single_playlist") {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    }
+                }
+
+                // Section 2: Current Playlist Import & its live song queue
+                if (hasActivePlaylistSection) {
+                    item(key = "header_active_pl") {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                "Playlist: \"${importState.playlistName}\" (${importState.completedDownloads}/${importState.totalDownloads})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val batchProgress = if (importState.totalDownloads > 0) {
+                                importState.completedDownloads.toFloat() / importState.totalDownloads.toFloat()
+                            } else 0f
+                            LinearProgressIndicator(progress = { batchProgress }, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    items(importState.activeQueueTracks, key = { "aq_${it.slotIndex}_${it.title}" }) { item: ActiveQueueTrackItem ->
+                        val bgColor = when (item.status) {
+                            QueueTrackStatus.DOWNLOADING -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            QueueTrackStatus.FAILED -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                            QueueTrackStatus.COMPLETED, QueueTrackStatus.ALREADY_LOCAL ->
+                                MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.45f)
+                            QueueTrackStatus.WAITING -> MaterialTheme.colorScheme.surfaceContainerLow
+                        }
+                        Surface(
+                            shape = QuasarShapes.Control,
+                            color = bgColor,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    when (item.status) {
+                                        QueueTrackStatus.DOWNLOADING -> CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        QueueTrackStatus.WAITING -> Icon(
+                                            Icons.Default.Schedule,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        QueueTrackStatus.COMPLETED, QueueTrackStatus.ALREADY_LOCAL -> Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        QueueTrackStatus.FAILED -> Icon(
+                                            Icons.Default.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            item.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (item.status == QueueTrackStatus.DOWNLOADING) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val statusLine = when (item.status) {
+                                            QueueTrackStatus.DOWNLOADING -> activePlaylistDownloadTask?.status ?: item.detail ?: "Downloading..."
+                                            QueueTrackStatus.WAITING -> "Waiting in queue"
+                                            QueueTrackStatus.COMPLETED -> item.detail ?: "Downloaded"
+                                            QueueTrackStatus.ALREADY_LOCAL -> item.detail ?: "Already in library (skipped)"
+                                            QueueTrackStatus.FAILED -> item.detail ?: "Failed"
+                                        }
+                                        Text(
+                                            statusLine,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (item.status == QueueTrackStatus.FAILED) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (item.status == QueueTrackStatus.DOWNLOADING && activePlaylistDownloadTask != null) {
+                                    if (activePlaylistDownloadTask.progress >= 0f) {
+                                        LinearProgressIndicator(
+                                            progress = { activePlaylistDownloadTask.progress.coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (hasActivePlaylistSection && hasStackedSection) {
+                    item(key = "sep_active_stacked") {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    }
+                }
+
+                // Section 3: Queued Playlists Up Next
+                if (hasStackedSection) {
+                    item(key = "header_queued_pl") {
+                        Text(
+                            "Queued Playlists Up Next (${importState.queuedImports.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    items(importState.queuedImports, key = { "qpl_${it.id}" }) { queued ->
+                        Surface(
+                            shape = QuasarShapes.Control,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.PlaylistPlay,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            queued.targetPlaylistName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            "${queued.totalSlots} tracks • ${queued.downloadCount} to check/download",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onRemoveQueuedImport(queued.id) },
+                                        modifier = Modifier.size(28.dp).handCursor()
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "Remove from queue", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                                if (queued.previewTrackTitles.isNotEmpty()) {
+                                    val preview = queued.previewTrackTitles.take(4).joinToString(" • ")
+                                    val extra = if (queued.previewTrackTitles.size > 4) " (+${queued.previewTrackTitles.size - 4} more)" else ""
+                                    Text(
+                                        preview + extra,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (hasActivePlaylistSection || hasStackedSection) {
+                OutlinedButton(
+                    shape = QuasarShapes.Control,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    onClick = { onCancelAll(); onDismiss() },
+                    modifier = Modifier.handCursor()
+                ) {
+                    Text("Stop Playlist Queue")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, shape = QuasarShapes.Control, modifier = Modifier.handCursor()) {
+                Text("Close")
+            }
         }
     )
 }

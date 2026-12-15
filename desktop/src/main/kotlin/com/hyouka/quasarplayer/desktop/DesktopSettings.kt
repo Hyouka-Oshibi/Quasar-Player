@@ -17,6 +17,7 @@ data class DesktopSettingsData(
     val theme: String = AppTheme.SYSTEM.name,
     val artworkAspectMode: String = ArtworkAspectMode.ADAPTIVE.name,
     val musicFolder: String = defaultMusicFolderPath(),
+    val lastImportDirectory: String = "",
     val audioBalancingEnabled: Boolean = false,
     val audioBalancingMode: String = AudioBalancingMode.BALANCED.name,
     val volume: Float = 0.85f,
@@ -101,6 +102,8 @@ class DesktopSettingsRepository(
         update { it.copy(artworkAspectMode = mode.name) }
 
     fun setMusicFolder(path: String) = update { it.copy(musicFolder = path) }
+
+    fun setLastImportDirectory(path: String) = update { it.copy(lastImportDirectory = path.trim()) }
 
     fun setAudioBalancingEnabled(enabled: Boolean) = update { it.copy(audioBalancingEnabled = enabled) }
 

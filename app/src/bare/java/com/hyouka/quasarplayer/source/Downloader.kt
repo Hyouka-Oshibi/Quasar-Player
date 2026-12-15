@@ -17,7 +17,8 @@ data class DownloadTask(
     val title: String,
     val progress: Float = -1f,
     val status: DownloadStatus = DownloadStatus.DOWNLOADING,
-    val statusText: String = ""
+    val statusText: String = "",
+    val fromPlaylistImport: Boolean = false
 )
 
 /**
@@ -38,7 +39,7 @@ class Downloader(
 
     suspend fun download(searchResult: SearchResult): Boolean = false
 
-    suspend fun downloadAndGetTrack(searchResult: SearchResult): Track? = null
+    suspend fun downloadAndGetTrack(searchResult: SearchResult, fromPlaylistImport: Boolean = false): Track? = null
 
     suspend fun download(streamInfo: StreamInfo): Boolean = false
 

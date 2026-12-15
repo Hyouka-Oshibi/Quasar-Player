@@ -115,10 +115,7 @@ fun AppUpdateDialog(
         title = { Text(dialogTitle ?: "Update Available ($latestDisplay)") },
         text = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 320.dp)
-                    .verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
@@ -129,10 +126,17 @@ fun AppUpdateDialog(
 
                 if (release.releaseNotes.isNotBlank()) {
                     HorizontalDivider()
-                    Text(
-                        text = release.releaseNotes,
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = release.releaseNotes,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
 
                 if (isDownloading) {

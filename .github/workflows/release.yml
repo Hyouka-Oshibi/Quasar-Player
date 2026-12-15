@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: "Release tag label (e.g. 0.10.6)"
+        description: "Release tag label (e.g. 0.10.7)"
         required: false
-        default: "0.10.6"
+        default: "0.10.7"
 
 permissions:
   contents: write
@@ -296,14 +296,9 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version_tag }}
-          name: "v0.10.6: Lightweight Bare edition, unified search bar, and synced library badges"
+          name: "v0.10.7"
           body: |
-            - Added a lightweight Bare edition for Android (~4.6 MB) and iOS for users who only want an offline local music player, with seamless in-place switching on Android
-            - Made Desktop start lightweight with separate opt-in setup for ffmpeg (audio playback) and yt-dlp in Settings
-            - Improved Desktop ffmpeg & yt-dlp updaters to check versions before downloading and cleanly pause playback while replacing ffmpeg
-            - Added "In Library" badges to Android and iOS LAN Sync peer libraries and sped up Desktop sync matching
-            - Unified the "Search, link or code" bar across Library and Search with offline link lookup in Library
-            - Improved Windows .msi installer to detect existing installations and perform clean in-place updates with automatic relaunch
+            Playlist import queue & dedup, native multi-CSV browser, missing tool notices, and pinned update progress
           files: release-artifacts/*
           draft: false
           generate_release_notes: false

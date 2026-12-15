@@ -300,6 +300,7 @@ private fun QuasarDesktopApp(
             libraryRepository = libraryRepository,
             sourceExtractor = sourceExtractor,
             downloader = downloader,
+            toolManager = toolManager,
             onLibraryChanged = {
                 scope.launch {
                     tracks = withContext(Dispatchers.IO) { libraryRepository.loadCachedIndex() }
@@ -309,6 +310,8 @@ private fun QuasarDesktopApp(
         )
     }
     val importState by playlistImporter.state.collectAsState()
+    val activeDownloads by downloader.activeDownloads.collectAsState()
+    var showActiveQueueDialog by remember { mutableStateOf(false) }
 
     var startupUpdateRelease by remember { mutableStateOf<DesktopReleaseInfo?>(null) }
 
@@ -476,6 +479,7 @@ private fun QuasarDesktopApp(
                         libraryRepository = libraryRepository,
                         settingsRepository = settingsRepository,
                         importState = importState,
+                        activeDownloads = activeDownloads,
                         jumpRequest = libraryJump,
                         onJumpHandled = { libraryJump = null },
                         onRescan = { rescanLibrary() },
@@ -502,6 +506,7 @@ private fun QuasarDesktopApp(
                         onOpenImportPlaylist = { importDialogInitialText = it },
                         onOpenSharedTrack = { openSharedTrackCode(it) },
                         onOpenSharePlaylist = { pl, plTracks -> sharePlaylistTarget = pl to plTracks },
+                        onOpenActiveQueue = { showActiveQueueDialog = true },
                         onOpenImportReport = { showImportReportDialog = true },
                         onDismissImportSummary = { playlistImporter.dismissSummary() },
                         onShowMessage = { showMessage(it) },
@@ -537,6 +542,7 @@ private fun QuasarDesktopApp(
                         settingsRepository = settingsRepository,
                         libraryRepository = libraryRepository,
                         toolManager = toolManager,
+                        parentWindow = window,
                         onRescanLibrary = { rescanLibrary() },
                         onShowMessage = { showMessage(it) },
                         onExitForUpdate = onExitApplication,
@@ -736,12 +742,26 @@ private fun QuasarDesktopApp(
                 libraryTracks = tracks,
                 libraryRepository = libraryRepository,
                 sourceExtractor = sourceExtractor,
+                toolStatus = toolStatus,
+                parentWindow = window,
+                lastImportDirectory = settingsData.lastImportDirectory,
+                isCurrentlyImporting = importState.isImporting,
+                queuedCount = importState.queuedImports.size,
+                onRememberImportDirectory = { dir -> settingsRepository.setLastImportDirectory(dir) },
+                onOpenSettings = { selectedTab = DesktopTab.SETTINGS },
                 onDismiss = { importDialogInitialText = null },
-                onConfirmImport = { plan, name ->
-                    playlistImporter.startImport(plan, name)
+                onConfirmImports = { items ->
+                    val wasBusy = importState.isImporting || importState.queuedImports.isNotEmpty()
+                    playlistImporter.enqueueImports(items)
                     selectedTab = DesktopTab.LIBRARY
                     libraryJump = DesktopLibraryJump(openPlaylistsTab = true)
-                    showMessage("Importing \"$name\"...")
+                    val msg = when {
+                        items.size > 1 && wasBusy -> "Queued ${items.size} playlists for import"
+                        items.size > 1 -> "Importing ${items.size} playlists..."
+                        wasBusy -> "Queued \"${items.first().second}\" for import"
+                        else -> "Importing \"${items.first().second}\"..."
+                    }
+                    showMessage(msg)
                 }
             )
         }
@@ -776,6 +796,15 @@ private fun QuasarDesktopApp(
                     showMessage("Playing \"${existing.title}\"")
                 },
                 onDownloadMissing = { st ->
+                    if (!toolStatus.hasYtDlp || !toolStatus.hasFfmpeg) {
+                        val missing = buildList {
+                            if (!toolStatus.hasYtDlp) add("yt-dlp")
+                            if (!toolStatus.hasFfmpeg) add("ffmpeg")
+                        }.joinToString(" and ")
+                        showMessage("Missing $missing — install in Settings to download songs")
+                        selectedTab = DesktopTab.SETTINGS
+                        return@DesktopSharedTrackDialog
+                    }
                     scope.launch {
                         showMessage("Downloading \"${st.title}\"...")
                         val sr = when (val item = st.item) {
@@ -803,11 +832,22 @@ private fun QuasarDesktopApp(
             )
         }
 
+        if (showActiveQueueDialog) {
+            DesktopActiveQueueDialog(
+                importState = importState,
+                activeDownloads = activeDownloads,
+                onRemoveQueuedImport = { queueId -> playlistImporter.removeQueuedImport(queueId) },
+                onCancelAll = { playlistImporter.cancelActiveAndQueue() },
+                onDismiss = { showActiveQueueDialog = false }
+            )
+        }
+
         if (showImportReportDialog && importState.hasReport) {
             DesktopImportReportDialog(
                 state = importState,
-                onRetryAllFailed = { playlistImporter.retryAllFailed() },
-                onRetrySingle = { entry -> playlistImporter.retrySingleFailed(entry) },
+                onRetryAllFailed = { reportId -> playlistImporter.retryAllFailed(reportId) },
+                onRetrySingle = { reportId, entry -> playlistImporter.retrySingleFailed(entry, reportId) },
+                onDismissReport = { reportId -> playlistImporter.dismissCompletedReport(reportId) },
                 onOpenPlaylist = { plName ->
                     selectedTab = DesktopTab.LIBRARY
                     libraryJump = DesktopLibraryJump(playlistName = plName)

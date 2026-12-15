@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hyouka.quasarplayer.desktop.DesktopLibraryRepository
+import com.hyouka.quasarplayer.desktop.DesktopNativeFilePicker
 import com.hyouka.quasarplayer.desktop.DesktopReleaseInfo
 import com.hyouka.quasarplayer.desktop.DesktopSettingsRepository
 import com.hyouka.quasarplayer.desktop.DesktopToolManager
@@ -31,17 +32,19 @@ import com.hyouka.quasarplayer.desktop.UpdateDownloadProgress
 import com.hyouka.quasarplayer.ui.settings.AppTheme
 import com.hyouka.quasarplayer.ui.settings.ArtworkAspectMode
 import com.hyouka.quasarplayer.ui.settings.AudioBalancingMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.awt.Desktop
+import java.awt.Frame
 import java.io.File
-import javax.swing.JFileChooser
-import javax.swing.SwingUtilities
 
 @Composable
 fun DesktopSettingsPane(
     settingsRepository: DesktopSettingsRepository,
     libraryRepository: DesktopLibraryRepository,
     toolManager: DesktopToolManager,
+    parentWindow: Frame? = null,
     onRescanLibrary: () -> Unit,
     onShowMessage: (String) -> Unit,
     onExitForUpdate: () -> Unit,
@@ -345,18 +348,18 @@ fun DesktopSettingsPane(
                     shape = QuasarShapes.Control,
                     modifier = Modifier.weight(1f).height(44.dp).handCursor(),
                     onClick = {
-                        SwingUtilities.invokeLater {
-                            val chooser = JFileChooser(File(settings.musicFolder)).apply {
-                                fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-                                dialogTitle = "Select Quasar Player Music Folder"
+                        scope.launch {
+                            val chosen = withContext(Dispatchers.IO) {
+                                DesktopNativeFilePicker.pickDirectory(
+                                    parent = parentWindow,
+                                    title = "Select Quasar Player Music Folder",
+                                    initialDirectory = File(settings.musicFolder)
+                                )
                             }
-                            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                val chosen = chooser.selectedFile
-                                if (chosen != null && chosen.isDirectory) {
-                                    settingsRepository.setMusicFolder(chosen.absolutePath)
-                                    onRescanLibrary()
-                                    onShowMessage("Music folder set to ${chosen.absolutePath}")
-                                }
+                            if (chosen != null && chosen.isDirectory) {
+                                settingsRepository.setMusicFolder(chosen.absolutePath)
+                                onRescanLibrary()
+                                onShowMessage("Music folder set to ${chosen.absolutePath}")
                             }
                         }
                     }
@@ -723,17 +726,31 @@ fun DesktopUpdateDialog(
         shape = QuasarShapes.Container,
         title = { Text("Update Available: ${release.name}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.widthIn(min = 380.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.widthIn(min = 400.dp, max = 500.dp)
+            ) {
                 Text(
                     "Installed: v${DesktopUpdateChecker.CURRENT_VERSION} -> Latest: ${release.tagName}",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )
                 if (release.body.isNotBlank()) {
-                    Text(
-                        release.body.take(900),
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                    HorizontalDivider()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            release.body,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+                if (asset != null || isDownloading || downloadError != null) {
+                    HorizontalDivider()
                 }
                 if (asset != null) {
                     val sizeMb = if (asset.sizeBytes > 0L) " (%.1f MB)".format(asset.sizeBytes / (1024.0 * 1024.0)) else ""

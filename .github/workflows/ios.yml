@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: "Version label (e.g. 0.10.6)"
+        description: "Version label (e.g. 0.10.7)"
         required: false
-        default: "0.10.6"
+        default: "0.10.7"
 
 jobs:
   build-ios-ipa:
@@ -89,7 +89,7 @@ jobs:
 
       - name: Ad-hoc Sign & Package IPAs (Full + Bare)
         run: |
-          VER="${{ inputs.version_tag || '0.10.6' }}"
+          VER="${{ inputs.version_tag || '0.10.7' }}"
           mkdir -p dist
           package_ipa() {
             local DERIVED="$1"

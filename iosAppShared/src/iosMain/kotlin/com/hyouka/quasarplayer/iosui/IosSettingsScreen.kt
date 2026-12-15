@@ -331,7 +331,7 @@ fun IosSettingsScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     val editionSuffix = if (state.downloaderEnabled) "" else " (Bare)"
                     Text(
-                        text = "Current version: v0.10.6$editionSuffix",
+                        text = "Current version: v0.10.7$editionSuffix",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -385,10 +385,19 @@ fun IosSettingsScreen(
                     if (release.releaseName.isNotBlank() && release.releaseName != release.tagName) {
                         Text(release.releaseName, style = MaterialTheme.typography.titleSmall)
                     }
-                    Text(
-                        text = release.releaseNotes.ifBlank { "A newer version of Quasar Player is available on GitHub." },
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                    HorizontalDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = release.releaseNotes.ifBlank { "A newer version of Quasar Player is available on GitHub." },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    HorizontalDivider()
                     Text(
                         text = "Download the latest .ipa from GitHub Releases and install via AltStore, SideStore, or Sideloadly.",
                         style = MaterialTheme.typography.labelSmall,

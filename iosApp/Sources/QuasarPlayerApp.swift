@@ -114,7 +114,8 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
                 title: item.title,
                 progress: Float(item.progress),
                 status: item.status,
-                isFailed: item.isFailed
+                isFailed: item.isFailed,
+                fromPlaylistImport: item.fromPlaylistImport
             )
         }
         let imp = downloader.importState
@@ -124,7 +125,26 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
             completedCount: Int32(imp.completedCount),
             totalCount: Int32(imp.totalCount),
             currentTitle: imp.currentTitle,
-            summaryMessage: imp.summaryMessage
+            summaryMessage: imp.summaryMessage,
+            activeQueueTracks: imp.activeQueueTracks.map {
+                IosQueueTrackItem(title: $0.title, status: $0.status, detail: $0.detail)
+            },
+            queuedPlaylists: imp.queuedPlaylists.map {
+                IosQueuedPlaylistItem(
+                    id: $0.id,
+                    playlistName: $0.playlistName,
+                    trackCount: Int32($0.trackCount),
+                    previewTitles: $0.previewTitles
+                )
+            },
+            completedReports: imp.completedReports.map {
+                IosCompletedImportSummary(
+                    id: $0.id,
+                    playlistName: $0.playlistName,
+                    summaryMessage: $0.summaryMessage,
+                    failedCount: Int32($0.failedCount)
+                )
+            }
         )
         let snap = IosUiSnapshot(
             isForeground: isForeground,
@@ -276,25 +296,37 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
                 forOpeningContentTypes: [.commaSeparatedText, .plainText],
                 asCopy: true
             )
-            picker.allowsMultipleSelection = false
-            let delegate = FolderPickerDelegate { [weak self] url in
+            picker.allowsMultipleSelection = true
+            let delegate = FolderPickerDelegate { [weak self] urls in
                 self?.activeFolderPickerDelegate = nil
-                guard let url else {
+                guard !urls.isEmpty else {
                     onDone(nil, nil)
                     return
                 }
-                do {
-                    let content = try String(contentsOf: url, encoding: .utf8)
-                    if let parsed = ExternalPlaylistParser.shared.parseCsvPlaylist(
-                        csvContent: content,
-                        fallbackName: url.lastPathComponent
-                    ) {
-                        onDone(parsed, nil)
-                    } else {
-                        onDone(nil, "Could not find track columns in \(url.lastPathComponent)")
+                var parsedList: [SharedPlaylist] = []
+                var failedNames: [String] = []
+                for url in urls {
+                    do {
+                        let content = try String(contentsOf: url, encoding: .utf8)
+                        if let parsed = ExternalPlaylistParser.shared.parseCsvPlaylist(
+                            csvContent: content,
+                            fallbackName: url.lastPathComponent
+                        ) {
+                            parsedList.append(parsed)
+                        } else {
+                            failedNames.append(url.lastPathComponent)
+                        }
+                    } catch {
+                        failedNames.append(url.lastPathComponent)
                     }
-                } catch {
-                    onDone(nil, "Could not read CSV: \(error.localizedDescription)")
+                }
+                if parsedList.isEmpty {
+                    onDone(nil, "Could not find track columns in \(failedNames.joined(separator: ", "))")
+                } else if parsedList.count == 1 {
+                    onDone(parsedList[0], nil)
+                } else {
+                    self?.downloader.enqueueSharedPlaylists(parsedList)
+                    onDone(nil, nil)
                 }
             }
             self.activeFolderPickerDelegate = delegate
@@ -305,8 +337,16 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
         }
     }
 
+    nonisolated func removeQueuedPlaylist(queueId: String) {
+        Task { @MainActor in downloader.removeQueuedPlaylist(id: queueId) }
+    }
+
+    nonisolated func cancelImportQueue() {
+        Task { @MainActor in downloader.cancelImportQueue() }
+    }
+
     nonisolated func dismissImportSummary() {
-        Task { @MainActor in downloader.importState.summaryMessage = nil }
+        Task { @MainActor in downloader.dismissImportSummary() }
     }
 
     nonisolated func setTheme(theme: AppTheme) {
@@ -333,10 +373,10 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
                   let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
             picker.allowsMultipleSelection = false
-            let delegate = FolderPickerDelegate { [weak self] url in
+            let delegate = FolderPickerDelegate { [weak self] urls in
                 guard let self else { return }
                 self.activeFolderPickerDelegate = nil
-                if let url {
+                if let url = urls.first {
                     self.settings.setCustomMusicFolder(url: url)
                     Task {
                         await self.library.rescan()
@@ -458,17 +498,17 @@ final class IosComposeBridge: NSObject, ObservableObject, IosPlatformActions {
 }
 
 private final class FolderPickerDelegate: NSObject, UIDocumentPickerDelegate {
-    private let onComplete: (URL?) -> Void
+    private let onComplete: ([URL]) -> Void
 
-    init(onComplete: @escaping (URL?) -> Void) {
+    init(onComplete: @escaping ([URL]) -> Void) {
         self.onComplete = onComplete
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        onComplete(urls.first)
+        onComplete(urls)
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        onComplete(nil)
+        onComplete([])
     }
 }

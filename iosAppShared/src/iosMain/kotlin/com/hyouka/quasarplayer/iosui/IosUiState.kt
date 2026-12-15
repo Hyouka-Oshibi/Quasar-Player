@@ -22,7 +22,28 @@ data class IosDownloadItem(
     val title: String,
     val progress: Float,
     val status: String,
-    val isFailed: Boolean = false
+    val isFailed: Boolean = false,
+    val fromPlaylistImport: Boolean = false
+)
+
+data class IosQueueTrackItem(
+    val title: String,
+    val status: String,
+    val detail: String = ""
+)
+
+data class IosQueuedPlaylistItem(
+    val id: String,
+    val playlistName: String,
+    val trackCount: Int,
+    val previewTitles: List<String> = emptyList()
+)
+
+data class IosCompletedImportSummary(
+    val id: String,
+    val playlistName: String,
+    val summaryMessage: String,
+    val failedCount: Int = 0
 )
 
 data class IosAppReleaseInfo(
@@ -38,7 +59,10 @@ data class IosImportBannerState(
     val completedCount: Int = 0,
     val totalCount: Int = 0,
     val currentTitle: String = "",
-    val summaryMessage: String? = null
+    val summaryMessage: String? = null,
+    val activeQueueTracks: List<IosQueueTrackItem> = emptyList(),
+    val queuedPlaylists: List<IosQueuedPlaylistItem> = emptyList(),
+    val completedReports: List<IosCompletedImportSummary> = emptyList()
 )
 
 data class IosUiSnapshot(
@@ -115,6 +139,8 @@ interface IosPlatformActions {
     fun importSingleSharedTrack(shared: SharedTrack)
     fun importExternalPlaylistUrl(url: String, onDone: (SharedPlaylist?, String?) -> Unit)
     fun pickCsvPlaylist(onDone: (SharedPlaylist?, String?) -> Unit)
+    fun removeQueuedPlaylist(queueId: String)
+    fun cancelImportQueue()
     fun dismissImportSummary()
 
     fun setTheme(theme: AppTheme)

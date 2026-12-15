@@ -157,4 +157,105 @@ class DesktopLibraryAndUpdateTest {
         assertTrue(script.contains("INSTALLDIR="))
         assertTrue(script.contains("WaitForExit(15000)"))
     }
+
+    @Test
+    fun settingsPersistsLastImportDirectoryAndPickerResolvesStartDir() {
+        val dataDir = tempFolder.newFolder("picker-data")
+        val csvDir = tempFolder.newFolder("csv-playlists")
+        val csvFile = File(csvDir, "favorites.csv").apply { writeText("Track Name,Artist Name\nSong,Artist\n") }
+
+        val settingsFile = File(dataDir, "settings.json")
+        val repo1 = DesktopSettingsRepository(settingsFile)
+        repo1.setLastImportDirectory(csvDir.absolutePath)
+
+        val repo2 = DesktopSettingsRepository(settingsFile)
+        assertEquals(csvDir.absolutePath, repo2.current.lastImportDirectory)
+
+        assertEquals(csvDir, DesktopNativeFilePicker.resolveStartDirectory(csvDir.absolutePath))
+        assertEquals(csvDir, DesktopNativeFilePicker.resolveStartDirectory(csvFile.absolutePath))
+        assertEquals(csvDir, DesktopNativeFilePicker.resolveStartDirectory("Z:\\nonexistent\\path", csvDir.absolutePath))
+    }
+
+    @Test
+    fun playlistImporterStacksImportsAndPreservesReportsAndNotifiesMissingTools() = kotlinx.coroutines.runBlocking {
+        val dataDir = tempFolder.newFolder("imp-data")
+        val musicDir = tempFolder.newFolder("imp-music")
+        val settings = DesktopSettingsRepository(File(dataDir, "settings.json"))
+        settings.setMusicFolder(musicDir.absolutePath)
+        val emptyBin = tempFolder.newFolder("imp-empty-bin")
+        val toolManager = DesktopToolManager(emptyBin)
+        val libraryRepo = DesktopLibraryRepository(settings, toolManager)
+        val extractor = DesktopSourceExtractor(toolManager)
+        val downloader = DesktopDownloader(libraryRepo, toolManager)
+        val importer = DesktopPlaylistImporter(libraryRepo, extractor, downloader, toolManager) {}
+
+        val existingTrack = com.hyouka.quasarplayer.data.Track(
+            id = "track0000001",
+            uri = File(musicDir, "local.mp3").absolutePath,
+            title = "Local Song",
+            artist = "Artist",
+            durationMs = 120_000L
+        )
+        val planLocalOnly = com.hyouka.quasarplayer.data.PlaylistImportPlan(
+            playlistName = "First Local",
+            slots = listOf(
+                com.hyouka.quasarplayer.data.ImportTrackSlot.Matched(
+                    item = com.hyouka.quasarplayer.data.SharedTrackItem.LocalFallback("Local Song", "Artist", 120),
+                    existingTrack = existingTrack
+                )
+            )
+        )
+        val planNeedsDownload = com.hyouka.quasarplayer.data.PlaylistImportPlan(
+            playlistName = "Second Online",
+            slots = listOf(
+                com.hyouka.quasarplayer.data.ImportTrackSlot.MissingDownloadable(
+                    com.hyouka.quasarplayer.data.SharedTrackItem.SearchQuery("Missing Song", "Artist", 180)
+                )
+            )
+        )
+
+        importer.enqueueImports(
+            listOf(
+                Triple(planLocalOnly, "First Local", false),
+                Triple(planNeedsDownload, "Second Online", true)
+            )
+        )
+
+        // Wait up to 3s for both stacked imports to finish
+        val deadline = System.currentTimeMillis() + 3000L
+        while (System.currentTimeMillis() < deadline) {
+            val st = importer.state.value
+            if (!st.isImporting && st.queuedImports.isEmpty() && st.completedReports.size >= 2) break
+            kotlinx.coroutines.delay(50)
+        }
+
+        val finalState = importer.state.value
+        assertFalse(finalState.isImporting)
+        assertTrue(finalState.queuedImports.isEmpty())
+        assertEquals(2, finalState.completedReports.size)
+        assertEquals("First Local", finalState.completedReports[0].playlistName)
+        assertEquals(1, finalState.completedReports[0].importedEntries.size)
+        assertEquals("Second Online", finalState.completedReports[1].playlistName)
+        assertEquals(1, finalState.completedReports[1].skippedLocalEntries.size)
+
+        // Verify missing-tool notification helper covers all combinations
+        assertTrue(DesktopPlaylistImporter.missingToolsReason(hasYtDlp = false, hasFfmpeg = false)!!.contains("yt-dlp and ffmpeg"))
+        assertTrue(DesktopPlaylistImporter.missingToolsReason(hasYtDlp = false, hasFfmpeg = true)!!.contains("yt-dlp"))
+        assertTrue(DesktopPlaylistImporter.missingToolsReason(hasYtDlp = true, hasFfmpeg = false)!!.contains("ffmpeg"))
+        assertNull(DesktopPlaylistImporter.missingToolsReason(hasYtDlp = true, hasFfmpeg = true))
+
+        // Verify canonical deduplication keys normalize casing, punctuation, and trailing slashes
+        assertEquals(
+            DesktopPlaylistImporter.canonicalItemKey(com.hyouka.quasarplayer.data.SharedTrackItem.YouTube("AbC123_xyz")),
+            DesktopPlaylistImporter.canonicalItemKey(com.hyouka.quasarplayer.data.SharedTrackItem.YouTube("abc123_xyz"))
+        )
+        assertEquals(
+            DesktopPlaylistImporter.canonicalItemKey(com.hyouka.quasarplayer.data.SharedTrackItem.SearchQuery("My Song!", "The Artist", 180)),
+            DesktopPlaylistImporter.canonicalItemKey(com.hyouka.quasarplayer.data.SharedTrackItem.SearchQuery("my song", "the artist", 182))
+        )
+        assertEquals(
+            DesktopPlaylistImporter.canonicalItemKey(com.hyouka.quasarplayer.data.SharedTrackItem.DirectUrl("https://example.com/track/1/")),
+            DesktopPlaylistImporter.canonicalItemKey(com.hyouka.quasarplayer.data.SharedTrackItem.DirectUrl("HTTPS://EXAMPLE.COM/track/1"))
+        )
+    }
 }

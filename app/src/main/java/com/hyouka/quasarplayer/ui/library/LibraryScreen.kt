@@ -166,6 +166,10 @@ fun LibraryScreen(
     var pendingImportName by remember { mutableStateOf("") }
     var isFetchingExternalPlaylist by remember { mutableStateOf(false) }
     var showImportReportDialog by remember { mutableStateOf(false) }
+    var showActiveQueueDialog by remember { mutableStateOf(false) }
+    val activeDownloads by downloader.activeDownloads.collectAsState()
+    val queuedImports by playlistImporter.queuedImports.collectAsState()
+    val completedImportReports by playlistImporter.completedReports.collectAsState()
 
     val openSharedPlaylistPreview: (com.hyouka.quasarplayer.data.SharedPlaylist, String?) -> Unit = { decoded, overrideName ->
         scope.launch(Dispatchers.IO) {
@@ -192,7 +196,7 @@ fun LibraryScreen(
         if (!com.hyouka.quasarplayer.EditionConfig.HAS_DOWNLOADER) {
             Toast.makeText(
                 context,
-                "External playlist links require the Full edition (Settings → Online Downloader)",
+                "Missing yt-dlp: playlist links require the Full edition (Settings → Online Downloader)",
                 Toast.LENGTH_LONG
             ).show()
         } else if (!isFetchingExternalPlaylist) {
@@ -213,27 +217,68 @@ fun LibraryScreen(
     }
 
     val csvFileLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
             scope.launch(Dispatchers.IO) {
                 try {
-                    val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    var displayName = "Imported Playlist"
-                    try {
-                        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                            if (c.moveToFirst()) {
-                                val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                                if (idx >= 0) displayName = c.getString(idx) ?: displayName
+                    val parsedPlaylists = mutableListOf<com.hyouka.quasarplayer.data.SharedPlaylist>()
+                    for (uri in uris) {
+                        val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        var displayName = "Imported Playlist"
+                        try {
+                            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                                if (c.moveToFirst()) {
+                                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                    if (idx >= 0) displayName = c.getString(idx) ?: displayName
+                                }
                             }
+                        } catch (_: Exception) {}
+                        text?.let { ExternalPlaylistParser.parseCsvPlaylist(it, displayName) }?.let { parsedPlaylists.add(it) }
+                    }
+
+                    if (parsedPlaylists.isEmpty()) {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(context, "Could not parse tracks from selected CSV file(s)", Toast.LENGTH_LONG).show()
                         }
-                    } catch (_: Exception) {}
-                    val parsed = text?.let { ExternalPlaylistParser.parseCsvPlaylist(it, displayName) }
-                    withContext(Dispatchers.Main) {
-                        if (parsed != null) {
-                            openSharedPlaylistPreview(parsed, null)
+                    } else if (parsedPlaylists.size == 1) {
+                        withContext(Dispatchers.Main) {
+                            openSharedPlaylistPreview(parsedPlaylists.first(), null)
+                        }
+                    } else {
+                        val currentTracks = libraryRepository.loadCachedIndex().ifEmpty { tracks }
+                        val planned = parsedPlaylists.map { shared ->
+                            val plan = PlaylistShareCodec.buildImportPlan(
+                                shared = shared,
+                                libraryTracks = currentTracks,
+                                readPurl = { libraryRepository.readOpusPurl(it) }
+                            )
+                            val uniqueName = libraryRepository.generateUniquePlaylistName(shared.name, playlists)
+                            uniqueName to plan
+                        }
+                        if (!com.hyouka.quasarplayer.EditionConfig.HAS_DOWNLOADER) {
+                            val totalMissing = planned.sumOf { it.second.missingDownloadableCount }
+                            planned.forEach { (name, plan) ->
+                                if (plan.matchedCount > 0) {
+                                    playlistImporter.importExistingOnly(name, plan) {}
+                                }
+                            }
+                            withContext(Dispatchers.Main) {
+                                val msg = if (totalMissing > 0) {
+                                    "Imported local matches from ${planned.size} CSVs ($totalMissing missing tracks require Full edition with yt-dlp)"
+                                } else {
+                                    "Imported ${planned.size} playlists from CSV"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            }
                         } else {
-                            Toast.makeText(context, "Could not parse tracks from CSV file", Toast.LENGTH_LONG).show()
+                            playlistImporter.enqueueImports(
+                                planned.map { (name, plan) -> Triple(name, plan, null) }
+                            )
+                            withContext(Dispatchers.Main) {
+                                selectedTab = LibraryTab.PLAYLISTS
+                                Toast.makeText(context, "Queued ${planned.size} CSV playlists for import", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -603,6 +648,193 @@ fun LibraryScreen(
             )
         }
 
+        // Unified Clickable Live Download & Playlist Queue Card (visible across Tracks & Playlists)
+        val standaloneDownloads = remember(activeDownloads) {
+            activeDownloads.filter { !it.fromPlaylistImport && it.status == com.hyouka.quasarplayer.source.DownloadStatus.DOWNLOADING }
+        }
+        val activeImportProgress = importProgress?.takeIf { !it.isFinished }
+        val showActiveCard = activeImportProgress != null || queuedImports.isNotEmpty() || standaloneDownloads.isNotEmpty()
+        if (showActiveCard) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .clickable { showActiveQueueDialog = true }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (standaloneDownloads.isNotEmpty()) {
+                        val first = standaloneDownloads.first()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (standaloneDownloads.size == 1) "Downloading '${first.title}'"
+                                else "Downloading ${standaloneDownloads.size} songs",
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f).basicMarquee()
+                            )
+                            if (first.statusText.isNotBlank()) {
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = first.statusText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        if (first.progress >= 0f) {
+                            LinearProgressIndicator(
+                                progress = { first.progress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+
+                    if (standaloneDownloads.isNotEmpty() && (activeImportProgress != null || queuedImports.isNotEmpty())) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.16f))
+                    }
+
+                    if (activeImportProgress != null) {
+                        Text(
+                            text = "Importing '${activeImportProgress.playlistName}' (${activeImportProgress.downloadedCount + activeImportProgress.failedCount}/${activeImportProgress.totalToDownload})",
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            modifier = Modifier.basicMarquee()
+                        )
+                        Text(
+                            text = activeImportProgress.currentLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            modifier = Modifier.basicMarquee()
+                        )
+                        if (activeImportProgress.totalToDownload > 0) {
+                            val fraction = ((activeImportProgress.downloadedCount + activeImportProgress.failedCount).toFloat() / activeImportProgress.totalToDownload.toFloat()).coerceIn(0f, 1f)
+                            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+
+                    if (queuedImports.isNotEmpty()) {
+                        val previewNames = queuedImports.take(2).joinToString(", ") { it.playlistName }
+                        val extra = if (queuedImports.size > 2) " +${queuedImports.size - 2} more" else ""
+                        Text(
+                            text = "Queued (${queuedImports.size}): $previewNames$extra",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            modifier = Modifier.basicMarquee()
+                        )
+                    }
+
+                    Text(
+                        text = "Tap to expand download queue",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
+        // Preserved Completed / Error Summary Card (stays visible while new imports run)
+        if (completedImportReports.isNotEmpty()) {
+            val totalFailed = completedImportReports.sumOf { it.failedEntries.size }
+            val hasErrors = totalFailed > 0
+            val headline = if (completedImportReports.size == 1) {
+                "Imported '${completedImportReports.first().playlistName}'"
+            } else {
+                "${completedImportReports.size} playlists finished"
+            }
+            val subline = if (completedImportReports.size == 1) {
+                completedImportReports.first().currentLabel
+            } else {
+                val totalReady = completedImportReports.sumOf { it.importedEntries.size }
+                buildString {
+                    append("$totalReady ready")
+                    if (totalFailed > 0) append(", $totalFailed failed")
+                    append(" • Tap for details")
+                }
+            }
+            Surface(
+                color = if (hasErrors) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f) else MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .clickable { showImportReportDialog = true }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = headline,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (hasErrors) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            modifier = Modifier.basicMarquee()
+                        )
+                        Text(
+                            text = subline,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (hasErrors) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            modifier = Modifier.basicMarquee()
+                        )
+                    }
+                    IconButton(onClick = { playlistImporter.dismissProgress() }) {
+                        Icon(Icons.Default.Close, contentDescription = "Dismiss")
+                    }
+                }
+            }
+        }
+
+        if (showActiveQueueDialog) {
+            com.hyouka.quasarplayer.ui.common.ActiveDownloadQueueDialog(
+                activeProgress = activeImportProgress,
+                queuedImports = queuedImports,
+                activeDownloads = activeDownloads,
+                onRemoveQueuedImport = { queueId -> playlistImporter.removeQueuedImport(queueId) },
+                onCancelAll = {
+                    playlistImporter.cancelImport()
+                    Toast.makeText(context, "Import queue stopped", Toast.LENGTH_SHORT).show()
+                },
+                onDismiss = { showActiveQueueDialog = false }
+            )
+        }
+
+        if (showImportReportDialog && completedImportReports.isNotEmpty()) {
+            com.hyouka.quasarplayer.ui.common.ImportReportDialog(
+                progress = completedImportReports.last(),
+                reports = completedImportReports,
+                onRetryAllFailed = { reportId -> playlistImporter.retryAllFailed(reportId) },
+                onRetrySingle = { reportId, entry -> playlistImporter.retrySingleFailed(entry, reportId) },
+                onDismissReport = { reportId -> playlistImporter.dismissCompletedReport(reportId) },
+                onOpenPlaylist = { plName ->
+                    playlists.firstOrNull { it.name.equals(plName, ignoreCase = true) }?.let { target ->
+                        selectedTab = LibraryTab.PLAYLISTS
+                        playlistForDetailSheet = target
+                    }
+                },
+                onDismiss = { showImportReportDialog = false }
+            )
+        }
+
         // Tab Content
         PullToRefreshBox(
             isRefreshing = isRefreshing,
@@ -790,88 +1022,6 @@ fun LibraryScreen(
                         Icon(Icons.Default.Add, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Create Playlist")
-                    }
-
-                    importProgress?.let { progress ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                                .then(
-                                    if (progress.isFinished) {
-                                        Modifier.clickable { showImportReportDialog = true }
-                                    } else Modifier
-                                )
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = if (progress.isFinished) "Imported '${progress.playlistName}'" else "Importing '${progress.playlistName}'",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            modifier = Modifier.basicMarquee()
-                                        )
-                                        Text(
-                                            text = progress.currentLabel,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (progress.isFinished) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSecondaryContainer,
-                                            maxLines = 1,
-                                            modifier = Modifier.basicMarquee()
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            if (progress.isFinished) {
-                                                playlistImporter.dismissProgress()
-                                            } else {
-                                                playlistImporter.cancelImport()
-                                                Toast.makeText(context, "Import cancelled", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Close,
-                                            contentDescription = if (progress.isFinished) "Dismiss" else "Cancel Import"
-                                        )
-                                    }
-                                }
-                                if (!progress.isFinished && progress.totalToDownload > 0) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    val fraction = ((progress.downloadedCount + progress.failedCount).toFloat() / progress.totalToDownload.toFloat()).coerceIn(0f, 1f)
-                                    LinearProgressIndicator(
-                                        progress = { fraction },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (showImportReportDialog) {
-                        importProgress?.takeIf { it.isFinished }?.let { finishedProgress ->
-                            com.hyouka.quasarplayer.ui.common.ImportReportDialog(
-                                progress = finishedProgress,
-                                onRetryAllFailed = { playlistImporter.retryAllFailed() },
-                                onRetrySingle = { entry -> playlistImporter.retrySingleFailed(entry) },
-                                onOpenPlaylist = { plName ->
-                                    playlists.firstOrNull { it.name.equals(plName, ignoreCase = true) }?.let { target ->
-                                        playlistForDetailSheet = target
-                                    }
-                                },
-                                onDismiss = { showImportReportDialog = false }
-                            )
-                        }
                     }
 
                     if (playlists.isEmpty()) {

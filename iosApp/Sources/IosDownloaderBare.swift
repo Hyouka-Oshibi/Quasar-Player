@@ -7,6 +7,27 @@ struct IosDownloadTask: Identifiable {
     var progress: Double
     var status: String
     var isFailed: Bool = false
+    var fromPlaylistImport: Bool = false
+}
+
+struct IosQueueTrackRecord {
+    var title: String
+    var status: String
+    var detail: String = ""
+}
+
+struct IosQueuedPlaylistRecord {
+    let id: String
+    let playlistName: String
+    let trackCount: Int
+    let previewTitles: [String]
+}
+
+struct IosCompletedReportRecord {
+    let id: String
+    let playlistName: String
+    let summaryMessage: String
+    let failedCount: Int
 }
 
 struct IosImportState {
@@ -17,6 +38,9 @@ struct IosImportState {
     var currentTitle: String = ""
     var summaryMessage: String? = nil
     var failedItems: [(title: String, item: SharedTrackItem, reason: String)] = []
+    var activeQueueTracks: [IosQueueTrackRecord] = []
+    var queuedPlaylists: [IosQueuedPlaylistRecord] = []
+    var completedReports: [IosCompletedReportRecord] = []
 }
 
 /// Bare iOS edition stub: pure offline local music player with zero ytdlp-apple or Python runtime.
@@ -49,11 +73,29 @@ final class IosDownloader: ObservableObject {
         return []
     }
 
-    func download(result: SearchResult) async -> Track? {
+    func download(result: SearchResult, fromPlaylistImport: Bool = false) async -> Track? {
         return nil
     }
 
     func cancelDownload(id: String) {}
+
+    func enqueueSharedPlaylists(_ list: [SharedPlaylist]) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            for shared in list {
+                await self.importSharedPlaylist(shared)
+            }
+        }
+    }
+
+    func removeQueuedPlaylist(id: String) {}
+
+    func cancelImportQueue() {}
+
+    func dismissImportSummary() {
+        importState.completedReports = []
+        importState.summaryMessage = nil
+    }
 
     func importSharedPlaylist(_ shared: SharedPlaylist) async {
         let plan = PlaylistShareCodec.shared.buildImportPlan(
@@ -72,16 +114,22 @@ final class IosDownloader: ObservableObject {
             )
         }
         let skipped = max(0, slots.count - matchedIds.count)
-        importState = IosImportState(
-            isImporting: false,
-            playlistName: shared.name,
-            completedCount: matchedIds.count,
-            totalCount: slots.count,
-            currentTitle: "",
-            summaryMessage: skipped > 0
-                ? "Imported '\(shared.name)': \(matchedIds.count) local tracks (\(skipped) missing require Full edition)"
-                : "Imported '\(shared.name)': \(matchedIds.count) local tracks",
-            failedItems: []
+        let msg = skipped > 0
+            ? "Imported '\(shared.name)': \(matchedIds.count) local tracks (\(skipped) missing — requires Full IPA with yt-dlp)"
+            : "Imported '\(shared.name)': \(matchedIds.count) local tracks"
+        importState.isImporting = false
+        importState.playlistName = shared.name
+        importState.completedCount = matchedIds.count
+        importState.totalCount = slots.count
+        importState.currentTitle = ""
+        importState.summaryMessage = msg
+        importState.completedReports.append(
+            IosCompletedReportRecord(
+                id: UUID().uuidString,
+                playlistName: shared.name,
+                summaryMessage: msg,
+                failedCount: skipped
+            )
         )
     }
 
@@ -95,6 +143,6 @@ final class IosDownloader: ObservableObject {
     }
 
     func fetchExternalPlaylist(url rawUrl: String) async -> (SharedPlaylist?, String?) {
-        return (nil, "External playlist links require the Full edition.")
+        return (nil, "Missing yt-dlp (Bare edition): playlist links require the Full IPA from Settings → Online Downloader.")
     }
 }

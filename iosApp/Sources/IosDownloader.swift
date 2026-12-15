@@ -10,6 +10,27 @@ struct IosDownloadTask: Identifiable {
     var progress: Double
     var status: String
     var isFailed: Bool = false
+    var fromPlaylistImport: Bool = false
+}
+
+struct IosQueueTrackRecord {
+    var title: String
+    var status: String
+    var detail: String = ""
+}
+
+struct IosQueuedPlaylistRecord {
+    let id: String
+    let playlistName: String
+    let trackCount: Int
+    let previewTitles: [String]
+}
+
+struct IosCompletedReportRecord {
+    let id: String
+    let playlistName: String
+    let summaryMessage: String
+    let failedCount: Int
 }
 
 struct IosImportState {
@@ -20,6 +41,9 @@ struct IosImportState {
     var currentTitle: String = ""
     var summaryMessage: String? = nil
     var failedItems: [(title: String, item: SharedTrackItem, reason: String)] = []
+    var activeQueueTracks: [IosQueueTrackRecord] = []
+    var queuedPlaylists: [IosQueuedPlaylistRecord] = []
+    var completedReports: [IosCompletedReportRecord] = []
 }
 
 @MainActor
@@ -36,6 +60,9 @@ final class IosDownloader: ObservableObject {
     private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
     private var silentKeepAlivePlayer: AVAudioPlayer? = nil
     private var cancelledTaskIds: Set<String> = []
+    private var pendingPlaylistQueue: [(id: String, shared: SharedPlaylist)] = []
+    private var importWorkerTask: Task<Void, Never>? = nil
+    private var downloadedTrackCache: [String: Track] = [:]
 
     init(
         library: IosLibraryStore,
@@ -338,12 +365,30 @@ final class IosDownloader: ObservableObject {
         }.value
     }
 
-    func download(result: SearchResult) async -> Track? {
+    func download(result: SearchResult, fromPlaylistImport: Bool = false) async -> Track? {
+        // Duplicate check before downloading: reuse local track if same source ID already exists
+        let cleanId = result.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanId.isEmpty {
+            if let existing = library.tracks.first(where: { track in
+                (track.sourceId?.caseInsensitiveCompare(cleanId) == .orderedSame) ||
+                track.uri.localizedCaseInsensitiveContains("[\(cleanId)]")
+            }) {
+                return existing
+            }
+        }
+
         beginBackgroundWork()
         defer { endBackgroundWork() }
 
         let taskId = UUID().uuidString
-        let task = IosDownloadTask(id: taskId, title: result.title, progress: -1.0, status: "Resolving...")
+        let task = IosDownloadTask(
+            id: taskId,
+            title: result.title,
+            progress: -1.0,
+            status: "Resolving...",
+            isFailed: false,
+            fromPlaylistImport: fromPlaylistImport
+        )
         activeDownloads.append(task)
         defer { cancelledTaskIds.remove(taskId) }
 
@@ -513,6 +558,117 @@ final class IosDownloader: ObservableObject {
     }
 
     func importSharedPlaylist(_ shared: SharedPlaylist) async {
+        enqueueSharedPlaylists([shared])
+    }
+
+    func enqueueSharedPlaylists(_ list: [SharedPlaylist]) {
+        guard !list.isEmpty else { return }
+        for shared in list {
+            pendingPlaylistQueue.append((id: UUID().uuidString, shared: shared))
+        }
+        publishQueuedPlaylistsSnapshot()
+        ensureImportWorkerRunning()
+    }
+
+    func removeQueuedPlaylist(id: String) {
+        pendingPlaylistQueue.removeAll { $0.id == id }
+        publishQueuedPlaylistsSnapshot()
+    }
+
+    func cancelImportQueue() {
+        pendingPlaylistQueue.removeAll()
+        importWorkerTask?.cancel()
+        importWorkerTask = nil
+        importState.isImporting = false
+        importState.currentTitle = ""
+        importState.activeQueueTracks = []
+        importState.queuedPlaylists = []
+    }
+
+    func dismissImportSummary() {
+        importState.completedReports = []
+        importState.summaryMessage = nil
+        if !importState.isImporting {
+            importState.failedItems = []
+        }
+    }
+
+    private func publishQueuedPlaylistsSnapshot() {
+        importState.queuedPlaylists = pendingPlaylistQueue.map { entry in
+            let items = entry.shared.items as [SharedTrackItem]
+            let preview = items.prefix(4).map { resolveDisplayLabel(for: $0) }
+            return IosQueuedPlaylistRecord(
+                id: entry.id,
+                playlistName: entry.shared.name,
+                trackCount: items.count,
+                previewTitles: preview
+            )
+        }
+    }
+
+    private func ensureImportWorkerRunning() {
+        if let existing = importWorkerTask, !existing.isCancelled {
+            return
+        }
+        importWorkerTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                guard !self.pendingPlaylistQueue.isEmpty else { break }
+                let next = self.pendingPlaylistQueue.removeFirst()
+                self.publishQueuedPlaylistsSnapshot()
+                await self.processSinglePlaylistImport(next.shared)
+            }
+            self.importWorkerTask = nil
+            self.importState.isImporting = false
+            self.importState.currentTitle = ""
+            self.importState.activeQueueTracks = []
+        }
+    }
+
+    private func canonicalItemKey(for item: SharedTrackItem) -> String {
+        if let yt = item as? SharedTrackItem.YouTube {
+            return "yt:\(yt.videoId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+        }
+        if let sc = item as? SharedTrackItem.SoundCloudId {
+            return "sc:\(sc.trackId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+        }
+        if let direct = item as? SharedTrackItem.DirectUrl {
+            var u = direct.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            while u.hasSuffix("/") { u.removeLast() }
+            return "url:\(u)"
+        }
+        if let sq = item as? SharedTrackItem.SearchQuery {
+            let t = sq.title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            let a = (sq.artist ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            return "q:\(t)|\(a)"
+        }
+        if let local = item as? SharedTrackItem.LocalFallback {
+            let t = local.title.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            let a = (local.artist ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            return "local:\(t)|\(a)"
+        }
+        return "other:\(UUID().uuidString)"
+    }
+
+    private func findExistingTrack(for item: SharedTrackItem) -> Track? {
+        let key = canonicalItemKey(for: item)
+        if let cached = downloadedTrackCache[key] {
+            return cached
+        }
+        let sharedTrack = SharedTrack(title: resolveDisplayLabel(for: item), item: item)
+        let slot = PlaylistShareCodec.shared.matchSingleTrack(
+            shared: sharedTrack,
+            libraryTracks: library.tracks,
+            readPurl: { _ in nil }
+        )
+        if let matched = slot as? ImportTrackSlot.Matched {
+            downloadedTrackCache[key] = matched.existingTrack
+            return matched.existingTrack
+        }
+        return nil
+    }
+
+    private func processSinglePlaylistImport(_ shared: SharedPlaylist) async {
         beginBackgroundWork()
         defer { endBackgroundWork() }
 
@@ -522,25 +678,75 @@ final class IosDownloader: ObservableObject {
             readPurl: { _ in nil }
         )
         let slots = plan.slots as [ImportTrackSlot]
+        let existingReports = importState.completedReports
+        let existingQueued = importState.queuedPlaylists
+
+        var queueRecords: [IosQueueTrackRecord] = slots.map { slot in
+            if let matched = slot as? ImportTrackSlot.Matched {
+                return IosQueueTrackRecord(
+                    title: matched.existingTrack.title,
+                    status: "ALREADY_LOCAL",
+                    detail: "Already in library"
+                )
+            } else if let missing = slot as? ImportTrackSlot.MissingDownloadable {
+                return IosQueueTrackRecord(
+                    title: resolveDisplayLabel(for: missing.item),
+                    status: "WAITING",
+                    detail: "Waiting in queue"
+                )
+            } else if let localOnly = slot as? ImportTrackSlot.MissingLocalOnly {
+                return IosQueueTrackRecord(
+                    title: localOnly.item.title,
+                    status: "ALREADY_LOCAL",
+                    detail: "Local-only (skipped)"
+                )
+            }
+            return IosQueueTrackRecord(title: "Track", status: "WAITING", detail: "")
+        }
+
         importState = IosImportState(
             isImporting: true,
             playlistName: shared.name,
             completedCount: 0,
             totalCount: slots.count,
             currentTitle: "Preparing...",
-            summaryMessage: nil,
-            failedItems: []
+            summaryMessage: existingReports.last?.summaryMessage,
+            failedItems: [],
+            activeQueueTracks: queueRecords,
+            queuedPlaylists: existingQueued,
+            completedReports: existingReports
         )
 
         var orderedTrackIds: [String] = []
         var failed: [(String, SharedTrackItem, String)] = []
 
         for (index, slot) in slots.enumerated() {
+            if Task.isCancelled { break }
             if let matched = slot as? ImportTrackSlot.Matched {
                 orderedTrackIds.append(matched.existingTrack.id)
+                downloadedTrackCache[canonicalItemKey(for: matched.item)] = matched.existingTrack
             } else if let missing = slot as? ImportTrackSlot.MissingDownloadable {
                 let label = resolveDisplayLabel(for: missing.item)
+                let itemKey = canonicalItemKey(for: missing.item)
+
+                // Pre-resolve duplicate check against session cache & live library
+                if let preExisting = findExistingTrack(for: missing.item) {
+                    orderedTrackIds.append(preExisting.id)
+                    queueRecords[index] = IosQueueTrackRecord(
+                        title: preExisting.title,
+                        status: "ALREADY_LOCAL",
+                        detail: "Already in library (skipped)"
+                    )
+                    importState.activeQueueTracks = queueRecords
+                    importState.currentTitle = "Skipped duplicate: \(preExisting.title)"
+                    importState.completedCount = index + 1
+                    continue
+                }
+
+                queueRecords[index] = IosQueueTrackRecord(title: label, status: "DOWNLOADING", detail: "Resolving...")
+                importState.activeQueueTracks = queueRecords
                 importState.currentTitle = label
+
                 if let queryItem = missing.item as? SharedTrackItem.SearchQuery {
                     let q = ExternalPlaylistParser.shared.buildSearchQueryString(
                         title: queryItem.title,
@@ -552,17 +758,49 @@ final class IosDownloader: ObservableObject {
                            title: queryItem.title,
                            artist: queryItem.artist,
                            durationSec: queryItem.durationSec
-                       ),
-                       let downloaded = await download(result: picked) {
-                        orderedTrackIds.append(downloaded.id)
-                        library.createPlaylist(
-                            name: shared.name,
-                            trackIds: orderedTrackIds,
-                            author: shared.author,
-                            note: shared.note
-                        )
+                       ) {
+                        let resolvedKey = "res:\(picked.source.name):\(picked.id.lowercased())"
+                        let postExisting = downloadedTrackCache[resolvedKey]
+                            ?? library.tracks.first(where: { track in
+                                (track.sourceId?.caseInsensitiveCompare(picked.id) == .orderedSame) ||
+                                track.uri.localizedCaseInsensitiveContains("[\(picked.id)]")
+                            })
+                        if let postExisting {
+                            downloadedTrackCache[itemKey] = postExisting
+                            downloadedTrackCache[resolvedKey] = postExisting
+                            orderedTrackIds.append(postExisting.id)
+                            queueRecords[index] = IosQueueTrackRecord(
+                                title: postExisting.title,
+                                status: "ALREADY_LOCAL",
+                                detail: "Already in library (skipped)"
+                            )
+                            importState.activeQueueTracks = queueRecords
+                        } else {
+                            queueRecords[index] = IosQueueTrackRecord(title: picked.title, status: "DOWNLOADING", detail: "Downloading...")
+                            importState.activeQueueTracks = queueRecords
+                            importState.currentTitle = picked.title
+                            if let downloaded = await download(result: picked, fromPlaylistImport: true) {
+                                downloadedTrackCache[itemKey] = downloaded
+                                downloadedTrackCache[resolvedKey] = downloaded
+                                orderedTrackIds.append(downloaded.id)
+                                queueRecords[index] = IosQueueTrackRecord(title: downloaded.title, status: "COMPLETED", detail: "Downloaded")
+                                importState.activeQueueTracks = queueRecords
+                                library.createPlaylist(
+                                    name: shared.name,
+                                    trackIds: orderedTrackIds,
+                                    author: shared.author,
+                                    note: shared.note
+                                )
+                            } else {
+                                failed.append((picked.title, missing.item, "Download failed"))
+                                queueRecords[index] = IosQueueTrackRecord(title: picked.title, status: "FAILED", detail: "Download failed")
+                                importState.activeQueueTracks = queueRecords
+                            }
+                        }
                     } else {
-                        failed.append((label, missing.item, "No matching YouTube track found"))
+                        failed.append((label, missing.item, "No matching track found"))
+                        queueRecords[index] = IosQueueTrackRecord(title: label, status: "FAILED", detail: "No matching track found")
+                        importState.activeQueueTracks = queueRecords
                     }
                 } else if let url = resolveDownloadUrl(for: missing.item) {
                     let res = SearchResult(
@@ -574,8 +812,14 @@ final class IosDownloader: ObservableObject {
                         source: missing.item is SharedTrackItem.SoundCloudId ? .soundcloud : .youtube,
                         webpageUrl: url
                     )
-                    if let downloaded = await download(result: res) {
+                    queueRecords[index] = IosQueueTrackRecord(title: label, status: "DOWNLOADING", detail: "Downloading...")
+                    importState.activeQueueTracks = queueRecords
+                    if let downloaded = await download(result: res, fromPlaylistImport: true) {
+                        downloadedTrackCache[itemKey] = downloaded
+                        downloadedTrackCache["res:\(res.source.name):\(res.id.lowercased())"] = downloaded
                         orderedTrackIds.append(downloaded.id)
+                        queueRecords[index] = IosQueueTrackRecord(title: downloaded.title, status: "COMPLETED", detail: "Downloaded")
+                        importState.activeQueueTracks = queueRecords
                         library.createPlaylist(
                             name: shared.name,
                             trackIds: orderedTrackIds,
@@ -584,9 +828,13 @@ final class IosDownloader: ObservableObject {
                         )
                     } else {
                         failed.append((label, missing.item, "Download failed"))
+                        queueRecords[index] = IosQueueTrackRecord(title: label, status: "FAILED", detail: "Download failed")
+                        importState.activeQueueTracks = queueRecords
                     }
                 } else {
                     failed.append((label, missing.item, "Unsupported source"))
+                    queueRecords[index] = IosQueueTrackRecord(title: label, status: "FAILED", detail: "Unsupported source")
+                    importState.activeQueueTracks = queueRecords
                 }
                 if index + 1 < slots.count {
                     try? await Task.sleep(nanoseconds: 300_000_000)
@@ -604,10 +852,17 @@ final class IosDownloader: ObservableObject {
             )
         }
 
-        importState.isImporting = false
-        importState.failedItems = failed
-        importState.summaryMessage = "Imported '\(shared.name)': \(orderedTrackIds.count)/\(slots.count) songs" +
+        let summary = "Imported '\(shared.name)': \(orderedTrackIds.count)/\(slots.count) songs" +
             (failed.isEmpty ? "" : " (\(failed.count) failed)")
+        let report = IosCompletedReportRecord(
+            id: UUID().uuidString,
+            playlistName: shared.name,
+            summaryMessage: summary,
+            failedCount: failed.count
+        )
+        importState.failedItems = failed
+        importState.summaryMessage = summary
+        importState.completedReports.append(report)
     }
 
     func importSingleSharedTrack(_ shared: SharedTrack) async -> Track? {

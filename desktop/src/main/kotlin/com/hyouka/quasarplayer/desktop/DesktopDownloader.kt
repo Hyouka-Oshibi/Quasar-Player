@@ -24,7 +24,8 @@ data class DesktopDownloadTask(
     val title: String,
     /** Normalized 0f..1f progress, or < 0f when indeterminate (resolving/retrying). */
     val progress: Float = -1f,
-    val status: String = "Resolving..."
+    val status: String = "Resolving...",
+    val fromPlaylistImport: Boolean = false
 )
 
 class DesktopDownloader(
@@ -39,7 +40,23 @@ class DesktopDownloader(
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    suspend fun downloadAudio(result: SearchResult): Result<Track> = withContext(Dispatchers.IO) {
+    suspend fun downloadAudio(
+        result: SearchResult,
+        fromPlaylistImport: Boolean = false
+    ): Result<Track> = withContext(Dispatchers.IO) {
+        val safeId = result.id.replace(Regex("[^A-Za-z0-9_-]"), "").take(32)
+        // Duplicate check before downloading: reuse existing local track if the same source ID is already in library
+        if (safeId.isNotBlank()) {
+            val existing = libraryRepository.loadCachedIndex().firstOrNull { track ->
+                val matchesId = track.sourceId.equals(result.id, ignoreCase = true) ||
+                    track.uri.contains("[$safeId]", ignoreCase = true)
+                matchesId && File(track.uri).let { it.isFile && it.length() > 0L }
+            }
+            if (existing != null) {
+                return@withContext Result.success(existing)
+            }
+        }
+
         val ytDlp = toolManager.findYtDlp()
             ?: return@withContext Result.failure(IllegalStateException("yt-dlp is not installed. Install it in Settings -> Downloader Tools."))
         val ffmpeg = toolManager.findFfmpeg()
@@ -48,14 +65,21 @@ class DesktopDownloader(
         val cleanTitle = MetadataCleaner.cleanTitle(result.title)
         val cleanArtist = MetadataCleaner.cleanChannelName(result.uploader)
         val safeTitle = cleanTitle.replace(Regex("[\\\\/:*?\"<>|\\x00]"), "_").trim().take(120).ifEmpty { "Track" }
-        val safeId = result.id.replace(Regex("[^A-Za-z0-9_-]"), "").take(32)
         val fileBase = if (safeId.isNotBlank()) "$safeTitle [$safeId]" else safeTitle
 
         val musicDir = libraryRepository.musicDir
         val outputTemplate = File(musicDir, "$fileBase.%(ext)s").absolutePath
 
         val taskId = "${result.source.name}:${result.id}:${System.nanoTime()}"
-        _activeDownloads.update { it + DesktopDownloadTask(taskId, cleanTitle, -1f, "Resolving...") }
+        _activeDownloads.update {
+            it + DesktopDownloadTask(
+                id = taskId,
+                title = cleanTitle,
+                progress = -1f,
+                status = "Resolving...",
+                fromPlaylistImport = fromPlaylistImport
+            )
+        }
 
         try {
             var runError = runYtDlpProcess(

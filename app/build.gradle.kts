@@ -21,8 +21,8 @@ android {
         applicationId = "com.hyouka.quasarplayer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "0.10.6"
+        versionCode = 25
+        versionName = "0.10.7"
         ndk {
             abiFilters.addAll(listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
         }

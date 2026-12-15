@@ -44,7 +44,8 @@ data class DownloadTask(
     /** Normalized 0f..1f progress, or < 0f when indeterminate (queued/resolving). */
     val progress: Float = -1f,
     val status: DownloadStatus = DownloadStatus.DOWNLOADING,
-    val statusText: String = "Queued..."
+    val statusText: String = "Queued...",
+    val fromPlaylistImport: Boolean = false
 )
 
 class Downloader(
@@ -89,14 +90,30 @@ class Downloader(
 
     suspend fun download(searchResult: SearchResult): Boolean = downloadAndGetTrack(searchResult) != null
 
-    suspend fun downloadAndGetTrack(searchResult: SearchResult): Track? = withContext(Dispatchers.IO) {
+    suspend fun downloadAndGetTrack(
+        searchResult: SearchResult,
+        fromPlaylistImport: Boolean = false
+    ): Track? = withContext(Dispatchers.IO) {
+        val safeId = searchResult.id.replace(Regex("[^A-Za-z0-9_-]"), "").take(32)
+        // Duplicate check before downloading: reuse existing local track if the same source ID is already in library
+        if (safeId.isNotBlank()) {
+            val existing = libraryRepository.loadCachedIndex().firstOrNull { track ->
+                track.sourceId.equals(searchResult.id, ignoreCase = true) ||
+                    track.uri.contains("[$safeId]", ignoreCase = true)
+            }
+            if (existing != null) {
+                return@withContext existing
+            }
+        }
+
         val taskId = UUID.randomUUID().toString()
         val initialTask = DownloadTask(
             id = taskId,
             title = searchResult.title,
             progress = -1f,
             status = DownloadStatus.DOWNLOADING,
-            statusText = "Queued..."
+            statusText = "Queued...",
+            fromPlaylistImport = fromPlaylistImport
         )
 
         _activeDownloads.update { it + initialTask }
