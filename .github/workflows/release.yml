@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       version_tag:
-        description: "Release tag label (e.g. 0.10.7)"
+        description: "Release tag label (e.g. 0.10.8)"
         required: false
-        default: "0.10.7"
+        default: "0.10.8"
 
 permissions:
   contents: write
@@ -296,9 +296,9 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version_tag }}
-          name: "v0.10.7"
+          name: "v0.10.8"
           body: |
-            Playlist import queue & dedup, native multi-CSV browser, missing tool notices, and pinned update progress
+            Preserve 24-bit/high-res FLAC playback on Android and Desktop
           files: release-artifacts/*
           draft: false
           generate_release_notes: false

@@ -1,13 +1,21 @@
 package com.hyouka.quasarplayer
 
 import android.media.AudioDeviceInfo
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.AuxEffectInfo
 import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.audio.AudioSink
 import com.hyouka.quasarplayer.playback.SpeakerMonoAudioProcessor
+import com.hyouka.quasarplayer.playback.SpeakerMonoAudioSink
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -151,5 +159,118 @@ class SpeakerMonoAudioProcessorTest {
                 listOf(AudioDeviceInfo.TYPE_BLE_HEADSET)
             )
         )
+    }
+
+    @Test
+    fun testHighResFloatSink_passthroughWhenMonoDisabled_andDownmixWithStableRetryBufferWhenEnabled() {
+        var mono = false
+        var acceptNext = true
+        val receivedBuffers = mutableListOf<ByteBuffer>()
+        val capturedFloats = mutableListOf<Float>()
+
+        val fakeSink = object : AudioSink {
+            override fun setListener(listener: AudioSink.Listener) {}
+            override fun supportsFormat(format: Format): Boolean = true
+            override fun getFormatSupport(format: Format): Int = AudioSink.SINK_FORMAT_SUPPORTED_DIRECTLY
+            override fun getCurrentPositionUs(sourceEnded: Boolean): Long = 0L
+            override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {}
+            override fun play() {}
+            override fun handleDiscontinuity() {}
+            override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+                receivedBuffers.add(buffer)
+                if (!acceptNext) return false
+                while (buffer.remaining() >= 4) {
+                    capturedFloats.add(buffer.float)
+                }
+                return true
+            }
+            override fun playToEndOfStream() {}
+            override fun isEnded(): Boolean = false
+            override fun hasPendingData(): Boolean = false
+            override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {}
+            override fun getPlaybackParameters(): PlaybackParameters = PlaybackParameters.DEFAULT
+            override fun setSkipSilenceEnabled(skipSilenceEnabled: Boolean) {}
+            override fun getSkipSilenceEnabled(): Boolean = false
+            override fun setAudioAttributes(audioAttributes: AudioAttributes) {}
+            override fun getAudioAttributes(): AudioAttributes? = null
+            override fun setAudioSessionId(audioSessionId: Int) {}
+            override fun setAuxEffectInfo(auxEffectInfo: AuxEffectInfo) {}
+            override fun enableTunnelingV21() {}
+            override fun disableTunneling() {}
+            override fun setVolume(volume: Float) {}
+            override fun pause() {}
+            override fun flush() {}
+            override fun reset() {}
+        }
+
+        val sink = SpeakerMonoAudioSink(fakeSink) { mono }
+        val floatStereo = Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_RAW)
+            .setPcmEncoding(C.ENCODING_PCM_FLOAT)
+            .setChannelCount(2)
+            .setSampleRate(96_000)
+            .build()
+        sink.configure(floatStereo, 0, null)
+
+        // External DAC/headphones: exact same buffer reference, full float precision preserved
+        val tiny24BitVal = 1.0f / 8_388_608.0f
+        val passthroughBuf = ByteBuffer.allocateDirect(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putFloat(tiny24BitVal)
+            putFloat(-0.5f)
+            flip()
+        }
+        assertTrue(sink.handleBuffer(passthroughBuf, 0L, 1))
+        assertSame(passthroughBuf, receivedBuffers.last())
+        assertEquals(listOf(tiny24BitVal, -0.5f), capturedFloats)
+
+        // Built-in speaker with backpressure retry: must pass identical scratch buffer reference on retry
+        mono = true
+        capturedFloats.clear()
+        receivedBuffers.clear()
+        val speakerBuf = ByteBuffer.allocateDirect(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putFloat(0.8f)
+            putFloat(-0.2f)
+            flip()
+        }
+        acceptNext = false
+        assertFalse(sink.handleBuffer(speakerBuf, 1000L, 1))
+        assertEquals(0, speakerBuf.position())
+
+        acceptNext = true
+        assertTrue(sink.handleBuffer(speakerBuf, 1000L, 1))
+        assertEquals(2, receivedBuffers.size)
+        assertSame(receivedBuffers[0], receivedBuffers[1])
+        assertEquals(speakerBuf.limit(), speakerBuf.position())
+        assertEquals(0.3f, capturedFloats[0], 1e-6f)
+        assertEquals(0.3f, capturedFloats[1], 1e-6f)
+    }
+
+    @Test
+    fun testHighRes24BitAnd32BitDownmix_preservesFullPrecisionWithoutOverflow() {
+        // 24-bit LE stereo: L = +5, R = +1 -> mono = +3 (sub-16-bit precision preserved)
+        val src24 = ByteBuffer.allocateDirect(6).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put(5); put(0); put(0)
+            put(1); put(0); put(0)
+            flip()
+        }
+        val dst24 = ByteBuffer.allocateDirect(6).order(ByteOrder.LITTLE_ENDIAN)
+        assertTrue(SpeakerMonoAudioProcessor.downmixHighResStereoToMono(src24, dst24, C.ENCODING_PCM_24BIT))
+        val l24 = (dst24.get(0).toInt() and 0xFF) or ((dst24.get(1).toInt() and 0xFF) shl 8) or (dst24.get(2).toInt() shl 16)
+        val r24 = (dst24.get(3).toInt() and 0xFF) or ((dst24.get(4).toInt() and 0xFF) shl 8) or (dst24.get(5).toInt() shl 16)
+        assertEquals(3, l24)
+        assertEquals(3, r24)
+
+        // 32-bit LE stereo at Int.MAX_VALUE / Int.MIN_VALUE must not overflow
+        val src32 = ByteBuffer.allocateDirect(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(Int.MAX_VALUE); putInt(Int.MAX_VALUE)
+            putInt(Int.MIN_VALUE); putInt(Int.MIN_VALUE)
+            flip()
+        }
+        val dst32 = ByteBuffer.allocateDirect(16).order(ByteOrder.LITTLE_ENDIAN)
+        assertTrue(SpeakerMonoAudioProcessor.downmixHighResStereoToMono(src32, dst32, C.ENCODING_PCM_32BIT))
+        assertEquals(Int.MAX_VALUE, dst32.int)
+        assertEquals(Int.MAX_VALUE, dst32.int)
+        assertEquals(Int.MIN_VALUE, dst32.int)
+        assertEquals(Int.MIN_VALUE, dst32.int)
     }
 }

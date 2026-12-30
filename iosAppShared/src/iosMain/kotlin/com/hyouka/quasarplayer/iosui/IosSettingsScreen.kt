@@ -331,7 +331,7 @@ fun IosSettingsScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     val editionSuffix = if (state.downloaderEnabled) "" else " (Bare)"
                     Text(
-                        text = "Current version: v0.10.7$editionSuffix",
+                        text = "Current version: v0.10.8$editionSuffix",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

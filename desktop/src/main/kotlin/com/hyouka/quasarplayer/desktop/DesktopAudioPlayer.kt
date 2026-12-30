@@ -5,17 +5,13 @@ import com.hyouka.quasarplayer.playback.QueueOrderHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.jaudiotagger.audio.AudioFileIO
 import java.io.File
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import javax.sound.sampled.AudioFormat
-import javax.sound.sampled.AudioSystem
-import javax.sound.sampled.DataLine
-import javax.sound.sampled.SourceDataLine
 import kotlin.concurrent.thread
-import kotlin.math.pow
-import kotlin.math.tanh
 
 object DesktopRepeatMode {
     const val OFF = 0
@@ -41,16 +37,15 @@ data class DesktopPlayerState(
 /**
  * Cross-platform Desktop audio engine (Windows, macOS, Linux).
  * Decodes any format (.opus, .mp3, .m4a, .ogg, .webm, .flac, .wav, HTTP streams) via ffmpeg
- * into 44.1 kHz 16-bit stereo PCM fed directly into JVM javax.sound.sampled.SourceDataLine.
+ * into high-resolution stereo PCM (32-bit float / 24-bit at the track's native sample rate,
+ * falling back to 16-bit only if the platform output does not support higher bit depths).
  */
 class DesktopAudioPlayer(
     private val settings: DesktopSettingsRepository,
     private val toolManager: DesktopToolManager
 ) {
-    private val sampleRate = 44100
+    private val defaultSampleRate = 48000
     private val channels = 2
-    private val bytesPerFrame = 4 // 16-bit * 2 channels
-    private val pcmFormat = AudioFormat(sampleRate.toFloat(), 16, channels, true, false)
 
     private val _state = MutableStateFlow(
         DesktopPlayerState(
@@ -88,7 +83,7 @@ class DesktopAudioPlayer(
     @Volatile
     private var currentProcess: Process? = null
     @Volatile
-    private var currentLine: SourceDataLine? = null
+    private var currentSink: DesktopPcmSink? = null
     @Volatile
     private var currentThread: Thread? = null
 
@@ -96,7 +91,7 @@ class DesktopAudioPlayer(
     @Volatile
     private var previewProcess: Process? = null
     @Volatile
-    private var previewLine: SourceDataLine? = null
+    private var previewSink: DesktopPcmSink? = null
     @Volatile
     private var previewThread: Thread? = null
     private val previewGeneration = AtomicInteger(0)
@@ -240,10 +235,10 @@ class DesktopAudioPlayer(
             val nowPaused = !isPaused.get()
             isPaused.set(nowPaused)
             if (nowPaused) {
-                try { currentLine?.stop() } catch (_: Exception) {}
+                try { currentSink?.pause() } catch (_: Exception) {}
                 _state.value = _state.value.copy(isPlaying = false)
             } else {
-                try { currentLine?.start() } catch (_: Exception) {}
+                try { currentSink?.start() } catch (_: Exception) {}
                 synchronized(pauseMonitor) { pauseMonitor.notifyAll() }
                 _state.value = _state.value.copy(isPlaying = true)
             }
@@ -258,7 +253,7 @@ class DesktopAudioPlayer(
     fun pause() {
         if (_state.value.isPlaying) {
             isPaused.set(true)
-            try { currentLine?.stop() } catch (_: Exception) {}
+            try { currentSink?.pause() } catch (_: Exception) {}
             _state.value = _state.value.copy(isPlaying = false)
         }
     }
@@ -344,42 +339,53 @@ class DesktopAudioPlayer(
 
         previewThread = thread(name = "QuasarPreview-$gen", isDaemon = true) {
             var proc: Process? = null
-            var line: SourceDataLine? = null
+            var sink: DesktopPcmSink? = null
             try {
+                sink = DesktopPcmOutputFactory.open(
+                    os = toolManager.os,
+                    preferredSampleRate = defaultSampleRate,
+                    channels = channels,
+                    startPaused = false
+                )
+                previewSink = sink
+
                 proc = ProcessBuilder(
                     ffmpeg.absolutePath,
                     "-v", "error",
                     "-i", streamUrl,
                     "-vn",
-                    "-f", "s16le",
-                    "-acodec", "pcm_s16le",
-                    "-ar", sampleRate.toString(),
+                    "-f", sink.encoding.ffmpegFormat,
+                    "-acodec", sink.encoding.ffmpegCodec,
+                    "-ar", sink.sampleRate.toString(),
                     "-ac", channels.toString(),
                     "pipe:1"
                 ).start()
                 previewProcess = proc
 
-                val info = DataLine.Info(SourceDataLine::class.java, pcmFormat)
-                line = (AudioSystem.getLine(info) as SourceDataLine).apply {
-                    open(pcmFormat, sampleRate * bytesPerFrame / 4)
-                    start()
-                }
-                previewLine = line
-
-                val buf = ByteArray(8192)
+                val bytesPerFrame = sink.encoding.bytesPerFrame(channels)
+                val buf = ByteArray(((sink.sampleRate / 25).coerceIn(1024, 8192)) * bytesPerFrame)
                 val input = proc.inputStream
+                var carry = 0
                 while (previewGeneration.get() == gen) {
-                    val read = input.read(buf)
+                    val read = input.read(buf, carry, buf.size - carry)
                     if (read <= 0) break
-                    applyVolumeAndGainInPlace(buf, read)
-                    line.write(buf, 0, read)
+                    val total = carry + read
+                    val aligned = total - (total % bytesPerFrame)
+                    if (aligned > 0) {
+                        applyVolumeAndGainInPlace(buf, aligned, sink.encoding)
+                        sink.write(buf, aligned)
+                    }
+                    carry = total - aligned
+                    if (carry > 0) {
+                        System.arraycopy(buf, aligned, buf, 0, carry)
+                    }
                 }
                 if (previewGeneration.get() == gen) {
-                    line.drain()
+                    sink.drain()
                 }
             } catch (_: Exception) {
             } finally {
-                try { line?.stop(); line?.close() } catch (_: Exception) {}
+                try { sink?.flushAndClose() } catch (_: Exception) {}
                 try { proc?.destroyForcibly() } catch (_: Exception) {}
                 if (previewGeneration.get() == gen) {
                     _state.value = _state.value.copy(previewPlayingUrl = null)
@@ -390,9 +396,9 @@ class DesktopAudioPlayer(
 
     fun stopPreview() {
         previewGeneration.incrementAndGet()
-        try { previewLine?.stop(); previewLine?.close() } catch (_: Exception) {}
+        try { previewSink?.flushAndClose() } catch (_: Exception) {}
         try { previewProcess?.destroyForcibly() } catch (_: Exception) {}
-        previewLine = null
+        previewSink = null
         previewProcess = null
         if (_state.value.previewPlayingUrl != null) {
             _state.value = _state.value.copy(previewPlayingUrl = null)
@@ -443,9 +449,9 @@ class DesktopAudioPlayer(
         playbackGeneration.incrementAndGet()
         isPaused.set(false)
         synchronized(pauseMonitor) { pauseMonitor.notifyAll() }
-        try { currentLine?.stop(); currentLine?.flush(); currentLine?.close() } catch (_: Exception) {}
+        try { currentSink?.flushAndClose() } catch (_: Exception) {}
         try { currentProcess?.destroyForcibly() } catch (_: Exception) {}
-        currentLine = null
+        currentSink = null
         currentProcess = null
     }
 
@@ -492,10 +498,19 @@ class DesktopAudioPlayer(
 
         currentThread = thread(name = "QuasarAudio-$gen", isDaemon = true) {
             var proc: Process? = null
-            var line: SourceDataLine? = null
+            var sink: DesktopPcmSink? = null
             var reachedEof = false
 
             try {
+                val targetSampleRate = probeSampleRate(inputFile)
+                sink = DesktopPcmOutputFactory.open(
+                    os = toolManager.os,
+                    preferredSampleRate = targetSampleRate,
+                    channels = channels,
+                    startPaused = startPaused
+                )
+                currentSink = sink
+
                 val cmd = mutableListOf(ffmpeg.absolutePath, "-v", "error")
                 if (startMs > 0L) {
                     cmd += listOf("-ss", "%.3f".format(java.util.Locale.US, startMs / 1000.0))
@@ -503,9 +518,9 @@ class DesktopAudioPlayer(
                 cmd += listOf(
                     "-i", inputFile.absolutePath,
                     "-vn",
-                    "-f", "s16le",
-                    "-acodec", "pcm_s16le",
-                    "-ar", sampleRate.toString(),
+                    "-f", sink.encoding.ffmpegFormat,
+                    "-acodec", sink.encoding.ffmpegCodec,
+                    "-ar", sink.sampleRate.toString(),
                     "-ac", channels.toString(),
                     "pipe:1"
                 )
@@ -513,18 +528,12 @@ class DesktopAudioPlayer(
                 proc = ProcessBuilder(cmd).start()
                 currentProcess = proc
 
-                val info = DataLine.Info(SourceDataLine::class.java, pcmFormat)
-                val bufferBytes = sampleRate * bytesPerFrame / 4 // 250ms buffer
-                line = (AudioSystem.getLine(info) as SourceDataLine).apply {
-                    open(pcmFormat, bufferBytes)
-                    if (!startPaused) start()
-                }
-                currentLine = line
-
-                val buf = ByteArray(8192)
+                val bytesPerFrame = sink.encoding.bytesPerFrame(channels)
+                val buf = ByteArray(((sink.sampleRate / 25).coerceIn(1024, 8192)) * bytesPerFrame)
                 val input = proc.inputStream
                 var framesWritten = 0L
                 var lastUiUpdate = 0L
+                var carry = 0
 
                 while (playbackGeneration.get() == gen) {
                     if (isPaused.get()) {
@@ -536,24 +545,28 @@ class DesktopAudioPlayer(
                         if (playbackGeneration.get() != gen) break
                     }
 
-                    val read = input.read(buf)
+                    val read = input.read(buf, carry, buf.size - carry)
                     if (read <= 0) {
                         reachedEof = true
                         break
                     }
-                    // Ensure whole frames (multiples of 4 bytes)
-                    val aligned = read - (read % bytesPerFrame)
-                    if (aligned <= 0) continue
-
-                    applyVolumeAndGainInPlace(buf, aligned)
-                    line.write(buf, 0, aligned)
-                    framesWritten += aligned / bytesPerFrame
+                    val total = carry + read
+                    val aligned = total - (total % bytesPerFrame)
+                    if (aligned > 0) {
+                        applyVolumeAndGainInPlace(buf, aligned, sink.encoding)
+                        sink.write(buf, aligned)
+                        framesWritten += aligned / bytesPerFrame
+                    }
+                    carry = total - aligned
+                    if (carry > 0) {
+                        System.arraycopy(buf, aligned, buf, 0, carry)
+                    }
 
                     val now = System.currentTimeMillis()
                     if (now - lastUiUpdate >= 350L && playbackGeneration.get() == gen) {
                         lastUiUpdate = now
-                        val playedFrames = line.longFramePosition.coerceAtMost(framesWritten)
-                        val posMs = seekBaseMs.get() + (playedFrames * 1000L / sampleRate)
+                        val playedFrames = sink.playedFrames().coerceAtMost(framesWritten)
+                        val posMs = seekBaseMs.get() + (playedFrames * 1000L / sink.sampleRate)
                         lastKnownPositionMs = posMs
                         if (uiPositionUpdatesEnabled) {
                             val dur = maxOf(_state.value.durationMs, posMs)
@@ -566,7 +579,7 @@ class DesktopAudioPlayer(
                 }
 
                 if (reachedEof && playbackGeneration.get() == gen) {
-                    line.drain()
+                    sink.drain()
                 }
             } catch (e: Exception) {
                 if (playbackGeneration.get() == gen) {
@@ -576,13 +589,51 @@ class DesktopAudioPlayer(
                     )
                 }
             } finally {
-                try { line?.stop(); line?.close() } catch (_: Exception) {}
+                try { sink?.flushAndClose() } catch (_: Exception) {}
                 try { proc?.destroyForcibly() } catch (_: Exception) {}
             }
 
             if (reachedEof && playbackGeneration.get() == gen) {
                 handleTrackEnded()
             }
+        }
+    }
+
+    private fun probeSampleRate(file: File): Int {
+        val fromTag = try {
+            AudioFileIO.read(file).audioHeader?.sampleRateAsNumber
+        } catch (_: Exception) {
+            null
+        }
+        val rawRate = if (fromTag != null && fromTag > 0) {
+            fromTag
+        } else {
+            val ffprobe = toolManager.findFfprobe()
+            if (ffprobe != null) {
+                try {
+                    val proc = ProcessBuilder(
+                        ffprobe.absolutePath,
+                        "-v", "error",
+                        "-select_streams", "a:0",
+                        "-show_entries", "stream=sample_rate",
+                        "-of", "default=noprint_wrappers=1:nokey=1",
+                        file.absolutePath
+                    ).start()
+                    val text = proc.inputStream.bufferedReader().use { it.readLine() }?.trim()
+                    proc.waitFor(2, TimeUnit.SECONDS)
+                    if (proc.isAlive) proc.destroyForcibly()
+                    text?.toIntOrNull()
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
+        }
+        return when {
+            rawRate == null || rawRate < 8000 -> defaultSampleRate
+            rawRate > 192000 -> 192000
+            else -> rawRate
         }
     }
 
@@ -609,33 +660,17 @@ class DesktopAudioPlayer(
         }
     }
 
-    private fun applyVolumeAndGainInPlace(buf: ByteArray, length: Int) {
-        val vol = _state.value.volume.toDouble()
+    private fun applyVolumeAndGainInPlace(buf: ByteArray, length: Int, encoding: DesktopPcmEncoding) {
         val s = settings.current
-        val balancingGain = if (s.audioBalancingEnabled) {
-            val mode = settings.getAudioBalancingMode()
-            10.0.pow(mode.gainMb / 2000.0)
-        } else {
-            1.0
-        }
-        val combinedGain = vol * balancingGain
-        if (kotlin.math.abs(combinedGain - 1.0) < 0.001 && !s.audioBalancingEnabled) return
-
-        var i = 0
-        while (i + 1 < length) {
-            val lo = buf[i].toInt() and 0xFF
-            val hi = buf[i + 1].toInt()
-            val sample = (hi shl 8) or lo
-            var scaled = (sample / 32768.0) * combinedGain
-            if (s.audioBalancingEnabled && kotlin.math.abs(scaled) > 0.85) {
-                // Soft limiter to keep boosted audio punchy without harsh digital clipping
-                scaled = tanh(scaled)
-            }
-            val clamped = (scaled * 32767.0).toInt().coerceIn(-32768, 32767)
-            buf[i] = (clamped and 0xFF).toByte()
-            buf[i + 1] = ((clamped shr 8) and 0xFF).toByte()
-            i += 2
-        }
+        val gainMb = if (s.audioBalancingEnabled) settings.getAudioBalancingMode().gainMb else 0
+        DesktopPcmDsp.applyVolumeAndGainInPlace(
+            buf = buf,
+            length = length,
+            encoding = encoding,
+            volume = _state.value.volume,
+            audioBalancingEnabled = s.audioBalancingEnabled,
+            gainMb = gainMb
+        )
     }
 
     private fun rebuildShuffleOrderLocked(anchorIndex: Int) {
