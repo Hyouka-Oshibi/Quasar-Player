@@ -49,11 +49,27 @@ targets:
         script: |
           export EXPANDED_CODE_SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}"
           export EXPANDED_CODE_SIGN_IDENTITY_NAME="${EXPANDED_CODE_SIGN_IDENTITY_NAME:-}"
-          SCRIPT="${PROJECT_DIR}/build/SourcePackages/checkouts/ytdlp-apple/scripts/install-python.sh"
-          if [ ! -f "$SCRIPT" ]; then
-            SCRIPT="${BUILD_DIR%/Build/*}/SourcePackages/checkouts/ytdlp-apple/scripts/install-python.sh"
+          SPM_DIR="${PROJECT_DIR}/build/SourcePackages"
+          if [ ! -d "$SPM_DIR" ]; then
+            SPM_DIR="${BUILD_DIR%/Build/*}/SourcePackages"
           fi
-          "$SCRIPT"
+          if [ -z "${YTDLP_PYTHON_XCFRAMEWORK:-}" ]; then
+            for candidate in \
+              "$SPM_DIR/artifacts/ytdlp-apple/Python/Python.xcframework" \
+              "$SPM_DIR/artifacts/ytdlp-apple/Python.xcframework"; do
+              if [ -f "$candidate/build/utils.sh" ]; then
+                export YTDLP_PYTHON_XCFRAMEWORK="$candidate"
+                break
+              fi
+            done
+            if [ -z "${YTDLP_PYTHON_XCFRAMEWORK:-}" ]; then
+              FOUND_XCF=$(find "$SPM_DIR/artifacts" -maxdepth 4 -name "Python.xcframework" -print -quit 2>/dev/null || true)
+              if [ -n "$FOUND_XCF" ]; then
+                export YTDLP_PYTHON_XCFRAMEWORK="$FOUND_XCF"
+              fi
+            fi
+          fi
+          "$SPM_DIR/checkouts/ytdlp-apple/scripts/install-python.sh"
         basedOnDependencyAnalysis: false
 
   QuasarPlayerBare:
